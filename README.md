@@ -97,13 +97,13 @@ The Bloom Filter only records whether a username/password pair was seen before i
 | Method and path | Response |
 | --- | --- |
 | `GET /api/health` | `OK` when Redis responds to `PING` |
-| `GET /api/stats` | `totalRequests`, `blockedCount`, `flaggedCount`, `hotlistSize` |
+| `GET /api/stats` | `totalRequests`, `blockedCount`, `rateLimitedCount`, `riskBlockedCount`, `flaggedCount`, `hotlistSize` |
 | `GET /api/hotlist?top=10` | `{ count, entries: [{ username, score }] }` |
 | `GET /api/risk/{username}` | `{ username, score }` |
 | `GET /api/events/{username}?limit=20` | `{ username, count, events }` newest first |
 | `POST /api/login` | Demo login result, challenge signal, or HTTP 403 risk block |
 
-`/api/stats` counters are cumulative Redis counters. `blockedCount` combines rate-limit and risk-gate blocks. The API does not provide traffic history, Redis latency/topology, or scored reasons for a hotlist entry; the dashboard labels these unavailable.
+`/api/stats` counters are cumulative Redis counters. `blockedCount` remains the aggregate for compatibility; `rateLimitedCount` and `riskBlockedCount` split new HTTP 429 and risk-gate rejections. Those split counters begin at zero when introduced and do not classify older aggregate blocks. The API does not provide traffic history, Redis latency/topology, or scored reasons for a hotlist entry; the dashboard labels these unavailable.
 
 ## Python demo scenarios
 

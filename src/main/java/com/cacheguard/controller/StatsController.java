@@ -37,6 +37,8 @@ public class StatsController {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("totalRequests", statsService.getTotalRequests());
         body.put("blockedCount", statsService.getBlockedRequests());
+        body.put("rateLimitedCount", statsService.getRateLimitedRequests());
+        body.put("riskBlockedCount", statsService.getRiskBlockedRequests());
         body.put("flaggedCount", statsService.getFlaggedLogins());
         body.put("hotlistSize", riskService.getHotlistSize());
         return ResponseEntity.ok(body);

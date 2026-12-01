@@ -64,7 +64,7 @@ public class AuthController {
 
         // Risk gate: block if score is above the hard limit
         if (riskScore >= riskProperties.captchaScoreMax()) {
-            statsService.incrementBlockedRequests();
+            statsService.incrementRiskBlockedRequests();
             return ResponseEntity.status(HttpStatus.FORBIDDEN)
                     .body(Map.of(
                             "success", false,

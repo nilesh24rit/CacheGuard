@@ -23,6 +23,8 @@ public class StatsService {
 
     public static final String TOTAL_REQUESTS_KEY = "stats:requests:total";
     public static final String BLOCKED_REQUESTS_KEY = "stats:requests:blocked";
+    public static final String RATE_LIMITED_REQUESTS_KEY = "stats:requests:rate_limited";
+    public static final String RISK_BLOCKED_REQUESTS_KEY = "stats:requests:risk_blocked";
     public static final String FLAGGED_LOGINS_KEY = "stats:logins:flagged";
 
     private final StringRedisTemplate redisTemplate;
@@ -41,6 +43,18 @@ public class StatsService {
         redisTemplate.opsForValue().increment(BLOCKED_REQUESTS_KEY);
     }
 
+    /** INCR both the aggregate and rate-limit rejection counters. */
+    public void incrementRateLimitedRequests() {
+        incrementBlockedRequests();
+        redisTemplate.opsForValue().increment(RATE_LIMITED_REQUESTS_KEY);
+    }
+
+    /** INCR both the aggregate and risk-gate rejection counters. */
+    public void incrementRiskBlockedRequests() {
+        incrementBlockedRequests();
+        redisTemplate.opsForValue().increment(RISK_BLOCKED_REQUESTS_KEY);
+    }
+
     /** INCR the flagged-login counter (CAPTCHA challenges issued). */
     public void incrementFlaggedLogins() {
         redisTemplate.opsForValue().increment(FLAGGED_LOGINS_KEY);
@@ -54,6 +68,14 @@ public class StatsService {
     /** Read the blocked-request counter (0 when never incremented). */
     public long getBlockedRequests() {
         return read(BLOCKED_REQUESTS_KEY);
+    }
+
+    public long getRateLimitedRequests() {
+        return read(RATE_LIMITED_REQUESTS_KEY);
+    }
+
+    public long getRiskBlockedRequests() {
+        return read(RISK_BLOCKED_REQUESTS_KEY);
     }
 
     /** Read the flagged-login counter (0 when never incremented). */

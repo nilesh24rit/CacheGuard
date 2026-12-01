@@ -53,7 +53,7 @@ public class RateLimiterFilter extends OncePerRequestFilter {
                     properties.maxRequests(), properties.windowSeconds());
             setRateLimitHeaders(response, result.count());
             if (!result.allowed()) {
-                statsService.incrementBlockedRequests();
+                statsService.incrementRateLimitedRequests();
                 response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());
                 response.setContentType(MediaType.APPLICATION_JSON_VALUE);
                 response.setCharacterEncoding(StandardCharsets.UTF_8.name());
