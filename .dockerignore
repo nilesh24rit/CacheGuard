@@ -1,0 +1,11 @@
+.git
+.idea
+.vscode
+target
+*.log
+docs
+console/node_modules
+console/dist
+console/.pnpm-store
+start.bat
+start_app.bat
