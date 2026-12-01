@@ -32,6 +32,12 @@ public class RiskController {
      */
     @GetMapping("/risk/{username}")
     public ResponseEntity<Map<String, Object>> getRiskScore(@PathVariable String username) {
+        if (!username.matches("[A-Za-z0-9._-]{1,64}")) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "error", "invalid_username",
+                    "message", "Username must contain 1-64 letters, digits, dots, underscores, or hyphens"
+            ));
+        }
         double score = riskService.getRiskScore(username);
         return ResponseEntity.ok(Map.of(
                 "username", username,
@@ -49,6 +55,12 @@ public class RiskController {
     @GetMapping("/hotlist")
     public ResponseEntity<Map<String, Object>> getHotlist(
             @RequestParam(defaultValue = "10") int top) {
+        if (top < 1 || top > 100) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "error", "invalid_top",
+                    "message", "top must be between 1 and 100"
+            ));
+        }
         List<Map<String, Object>> entries = riskService.getTopRiskyUsers(top);
         return ResponseEntity.ok(Map.of(
                 "count", entries.size(),

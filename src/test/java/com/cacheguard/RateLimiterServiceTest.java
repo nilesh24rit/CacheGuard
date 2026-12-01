@@ -5,12 +5,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.cacheguard.model.RateLimitResult;
 import com.cacheguard.service.RateLimiterService;
 import java.util.Set;
+import java.util.ArrayList;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 /**
  * Integration test that exercises {@link RateLimiterService} against a real
@@ -25,6 +30,12 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 @SpringBootTest
 @EnabledIf("com.cacheguard.TestRedisConfig#isRedisAvailable")
 class RateLimiterServiceTest {
+
+    @DynamicPropertySource
+    static void redisProperties(DynamicPropertyRegistry registry) {
+        registry.add("spring.data.redis.host", TestRedisConfig::redisHost);
+        registry.add("spring.data.redis.port", TestRedisConfig::redisPort);
+    }
 
     private static final int MAX_REQUESTS = 3;
     private static final int WINDOW_SECONDS = 60;
@@ -80,5 +91,35 @@ class RateLimiterServiceTest {
 
         assertThat(fromA.count()).isEqualTo(1);
         assertThat(fromB.count()).isEqualTo(1);
+    }
+
+    @Test
+    void concurrentRequestsAreCountedAtomically() throws Exception {
+        int requests = 40;
+        var pool = Executors.newFixedThreadPool(8);
+        try {
+            var results = new ArrayList<java.util.concurrent.Future<RateLimitResult>>();
+            for (int i = 0; i < requests; i++) {
+                results.add(pool.submit(() -> rateLimiterService.isAllowed(
+                        "198.51.100.40", "/api/concurrent", requests, WINDOW_SECONDS)));
+            }
+            for (var result : results) {
+                assertThat(result.get(10, TimeUnit.SECONDS).allowed()).isTrue();
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void expiresRequestsAfterTheWindow() throws InterruptedException {
+        rateLimiterService.isAllowed("198.51.100.41", "/api/expiry", 3, 1);
+        Thread.sleep(1200);
+
+        RateLimitResult afterExpiry = rateLimiterService.isAllowed(
+                "198.51.100.41", "/api/expiry", 3, 1);
+
+        assertThat(afterExpiry.count()).isEqualTo(1);
+        assertThat(afterExpiry.allowed()).isTrue();
     }
 }

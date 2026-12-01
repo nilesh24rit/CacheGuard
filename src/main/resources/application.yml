@@ -16,6 +16,10 @@ server:
   port: 8080
 
 cacheguard:
+  rate-limit:
+    max-requests: ${CACHEGUARD_RATE_LIMIT_MAX_REQUESTS:200}
+    window-seconds: ${CACHEGUARD_RATE_LIMIT_WINDOW_SECONDS:60}
+    trusted-proxies: ${CACHEGUARD_TRUSTED_PROXIES:}
   risk:
     # Risk-scoring thresholds bound to the RiskProperties record
     # (prefix cacheguard.risk) and applied by the login risk gate.

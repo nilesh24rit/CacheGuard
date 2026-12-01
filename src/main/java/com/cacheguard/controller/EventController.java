@@ -35,6 +35,18 @@ public class EventController {
     public ResponseEntity<Map<String, Object>> getEvents(
             @PathVariable String username,
             @RequestParam(defaultValue = "20") int limit) {
+        if (!username.matches("[A-Za-z0-9._-]{1,64}")) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "error", "invalid_username",
+                    "message", "Username must contain 1-64 letters, digits, dots, underscores, or hyphens"
+            ));
+        }
+        if (limit < 1 || limit > 100) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "error", "invalid_limit",
+                    "message", "limit must be between 1 and 100"
+            ));
+        }
         List<Map<String, Object>> events = loginEventService.getRecentEvents(username, limit);
         return ResponseEntity.ok(Map.of(
                 "username", username,

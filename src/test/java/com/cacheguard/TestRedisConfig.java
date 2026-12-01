@@ -36,11 +36,11 @@ public class TestRedisConfig {
         String host = null;
         int port = 6379;
 
-        // 1. Try Testcontainers
+        // 1. Try Redis Stack via Testcontainers so module commands are available.
         try {
             if (DockerClientFactory.instance().isDockerAvailable()) {
                 GenericContainer<?> container =
-                        new GenericContainer<>(DockerImageName.parse("redis:7-alpine"))
+                        new GenericContainer<>(DockerImageName.parse("redis/redis-stack:7.4.0-v8"))
                                 .withExposedPorts(6379);
                 container.start();
                 host = container.getHost();
@@ -80,6 +80,14 @@ public class TestRedisConfig {
      */
     public static boolean isRedisAvailable() {
         return REDIS_HOST != null;
+    }
+
+    static String redisHost() {
+        return REDIS_HOST;
+    }
+
+    static int redisPort() {
+        return REDIS_PORT;
     }
 
     /** Quick TCP probe — returns {@code true} if the port accepts a connection. */
