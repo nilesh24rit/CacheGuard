@@ -1,6 +1,7 @@
 package com.cacheguard;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -21,6 +22,12 @@ import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockFilterChain;
 
 class RateLimiterFilterTest {
+
+    @Test
+    void trustedProxyConfigurationRejectsHostnames() {
+        assertThatThrownBy(() -> new RateLimitProperties(12, 30, List.of("proxy.example")))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 
     private RateLimiterService limiter;
     private RateLimiterFilter filter;
