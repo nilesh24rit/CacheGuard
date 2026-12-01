@@ -139,4 +139,4 @@ The Docker build runs the same frontend build and embeds its generated static re
 - HyperLogLog is approximate; current worker scoring and per-user state need careful limits before this pattern is used beyond a local demo.
 - Counters are cumulative and Redis-backed. There are no time-series traffic metrics or Redis topology measurements.
 - Redis Stack is a required dependency; a plain Redis image does not provide the Bloom Filter module commands.
-- The usage guide PDF in `docs/` is retained as supplemental material and may describe an older interface.
+- The usage guide PDF in `docs/` is supplemental to this README and documents the current Windows demo workflow.
