@@ -1,6 +1,6 @@
 # CacheGuard
 
-CacheGuard is a local security demo built with Java 25, Spring Boot 3.5, Redis Stack, and a React dashboard. It demonstrates Redis-backed sliding-window rate limiting and a sample login-risk pipeline. The built React dashboard is served by Spring Boot at `http://localhost:8080/`.
+CacheGuard is a local security demo built with Java 25, Spring Boot 3.5, Redis Stack, and a React dashboard. It demonstrates Redis-backed sliding-window rate limiting and a sample login-risk pipeline. The built React dashboard is served by Spring Boot at `http://localhost:8080/`; the legacy `/dashboard.html` URL redirects to the current console.
 
 This is a learning/demo project. Its in-memory credential map is not production authentication, the CAPTCHA response is only an unverified challenge signal, and its risk signals are examples rather than a complete security product.
 
