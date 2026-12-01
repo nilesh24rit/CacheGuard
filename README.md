@@ -16,7 +16,8 @@ flowchart LR
 
 - `RateLimiterFilter` applies an atomic Redis Lua sliding window to `/api` routes, grouping paths with usernames into route buckets.
 - `LoginEventService` stores demo login events in Redis Streams, device IDs in per-user HyperLogLogs, and repeat-credential fingerprints in a Redis Bloom Filter.
-- `StreamConsumerWorker` scans login events and updates per-user scores in the Redis `risk:hotlist` sorted set.
+- Each login stream is approximate-trimmed to 10,000 events; API reads return at most 100 newest events and worker reads at most 100 new events per user per poll.
+- `StreamConsumerWorker` scans login events and updates per-user scores in the Redis `risk:hotlist` sorted set. If a Bloom Filter command fails, the event is still recorded and that event receives no repeat-credential points.
 - Redis Stack is required because the demo uses Bloom Filter commands. HyperLogLog counts are estimates, not exact device totals.
 - The dashboard reads cumulative counters, the risk hotlist, and recent events from the API. It does not invent historical traffic data or Redis topology measurements.
 
@@ -135,6 +136,7 @@ The Docker build runs the same frontend build and embeds its generated static re
 
 - Demo credentials are hardcoded; there is no production authentication, session handling, or verified CAPTCHA flow.
 - The login event `ip` field comes from the request body and is client-claimed. Network identity for rate limiting comes from the socket unless a configured proxy is trusted.
+- A stream retains at most approximately 10,000 events per username. Extreme bursts above worker capacity can trim events before they are scored; the event system is a bounded demo pipeline, not a durable audit log.
 - Bloom Filter detections are probabilistic and the SHA-256 credential fingerprint is not suitable for protecting real passwords.
 - HyperLogLog is approximate; current worker scoring and per-user state need careful limits before this pattern is used beyond a local demo.
 - Counters are cumulative and Redis-backed. There are no time-series traffic metrics or Redis topology measurements.

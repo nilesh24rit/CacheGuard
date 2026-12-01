@@ -11,7 +11,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.Range;
+import org.springframework.data.redis.connection.Limit;
 import org.springframework.data.redis.connection.lettuce.LettuceConnection;
 import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -25,10 +28,13 @@ import org.springframework.stereotype.Service;
 @Service
 public class LoginEventService {
 
+    private static final Logger log = LoggerFactory.getLogger(LoginEventService.class);
+
     private static final String STREAM_PREFIX = "login:stream:";
     private static final String HLL_PREFIX = "devices:hll:";
     private static final String BLOOM_KEY = "creds:bloom:attempts";
     private static final String ACTIVE_USERS_KEY = "active:usernames";
+    private static final long MAX_EVENTS_PER_USER = 10_000L;
 
     private final StringRedisTemplate redisTemplate;
 
@@ -61,10 +67,11 @@ public class LoginEventService {
         // taken here, before the hash is stored: checking the filter after
         // the add would always report "known".
         String credHash = sha256Hex(request.username() + ":" + request.password());
-        LettuceConnection rawConnection =
-                (LettuceConnection) redisTemplate.getConnectionFactory().getConnection();
-        boolean knownCredential;
+        LettuceConnection rawConnection = null;
+        boolean knownCredential = false;
         try {
+            rawConnection = (LettuceConnection)
+                    redisTemplate.getConnectionFactory().getConnection();
             Object reply = rawConnection.execute(
                     "BF.ADD",
                     new ScalarCommandOutput(),
@@ -72,8 +79,17 @@ public class LoginEventService {
                     credHash.getBytes(StandardCharsets.UTF_8));
             knownCredential = (reply instanceof Number number)
                     && number.longValue() == 0L;
+            if (!(reply instanceof Number)) {
+                log.warn("Redis Bloom Filter returned an unexpected reply; repeat-credential scoring is skipped");
+            }
+        } catch (RuntimeException ex) {
+            // Redis Stack module errors must not prevent event/device telemetry
+            // from being recorded. This event simply receives no Bloom signal.
+            log.warn("Redis Bloom Filter command failed; repeat-credential scoring is skipped for this event");
         } finally {
-            rawConnection.close();
+            if (rawConnection != null) {
+                rawConnection.close();
+            }
         }
 
         // --- HyperLogLog PFADD (raw command via execute) ---
@@ -99,6 +115,7 @@ public class LoginEventService {
                 "deviceCount", String.valueOf(deviceCount == null ? 0 : deviceCount)
         );
         redisTemplate.opsForStream().add(streamKey, fields);
+        redisTemplate.opsForStream().trim(streamKey, MAX_EVENTS_PER_USER, true);
 
         // --- Track active username in a Redis Set ---
         redisTemplate.opsForSet().add(ACTIVE_USERS_KEY, request.username());
@@ -128,15 +145,14 @@ public class LoginEventService {
 
         // XRANGE over the whole stream, then keep only the tail
         var entries = redisTemplate.<String, String>opsForStream()
-                .range(streamKey, Range.unbounded());
+                .reverseRange(streamKey, Range.unbounded(), Limit.limit().count(limit));
         if (entries == null || entries.isEmpty()) {
             return List.of();
         }
 
-        int from = Math.max(0, entries.size() - limit);
         List<Map<String, Object>> events = new ArrayList<>();
-        for (int i = entries.size() - 1; i >= from; i--) { // newest first
-            Map<String, String> body = entries.get(i).getValue();
+        for (var entry : entries) { // reverseRange returns newest first
+            Map<String, String> body = entry.getValue();
             Map<String, Object> event = new LinkedHashMap<>();
             event.put("timestamp", body.getOrDefault("timestamp", "unknown"));
             event.put("ip", body.getOrDefault("ip", "unknown"));

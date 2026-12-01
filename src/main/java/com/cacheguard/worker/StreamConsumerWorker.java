@@ -9,6 +9,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.logging.Logger;
 import org.springframework.data.domain.Range;
+import org.springframework.data.redis.connection.Limit;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -70,23 +71,16 @@ public class StreamConsumerWorker {
             String lastIdKey = LAST_ID_PREFIX + username;
             String lastProcessedId = redisTemplate.opsForValue().get(lastIdKey);
 
-            // Read the whole stream oldest-first so the cursor only moves
-            // forward; already-scored entries are skipped below.
+            Range<String> range = lastProcessedId == null || lastProcessedId.isEmpty()
+                    ? Range.unbounded()
+                    : Range.rightUnbounded(Range.Bound.exclusive(lastProcessedId));
             var entries = redisTemplate.<String, String>opsForStream()
-                    .range(streamKey, Range.unbounded());
+                    .range(streamKey, range, Limit.limit().count(MAX_EVENTS_PER_POLL));
             if (entries == null || entries.isEmpty()) {
                 continue;
             }
 
-            int processed = 0;
             for (var entry : entries) {
-                if (!isNewer(entry.getId().getValue(), lastProcessedId)) {
-                    continue; // scored in an earlier tick
-                }
-                if (processed >= MAX_EVENTS_PER_POLL) {
-                    break; // leave the rest for the next tick
-                }
-
                 Map<String, String> body = entry.getValue();
                 String deviceId = body.getOrDefault("deviceId", "unknown");
                 String result = body.getOrDefault("result", "false");
@@ -106,7 +100,6 @@ public class StreamConsumerWorker {
                             username, entry.getId().getValue()));
                     riskService.scoreEventOnce(username, lastIdKey,
                             entry.getId().getValue(), 0.0);
-                    processed++;
                     continue;
                 }
                 AnomalySignal signal = anomalyDetectionService.evaluate(
@@ -136,29 +129,8 @@ public class StreamConsumerWorker {
                         username, deviceId, result, timestamp,
                         signal.deviceCount(), signal.isKnownCredentialPattern(), currentRisk));
 
-                processed++;
             }
         }
     }
 
-    /**
-     * Compare Redis stream entry IDs of the form {@code <milliseconds>-<sequence>}.
-     *
-     * @param id               candidate entry ID
-     * @param lastProcessedId  cursor value, {@code null} when nothing scored yet
-     * @return true when {@code id} is newer than the cursor
-     */
-    private static boolean isNewer(String id, String lastProcessedId) {
-        if (lastProcessedId == null || lastProcessedId.isEmpty()) {
-            return true;
-        }
-        String[] current = id.split("-");
-        String[] previous = lastProcessedId.split("-");
-        long currentMs = Long.parseLong(current[0]);
-        long previousMs = Long.parseLong(previous[0]);
-        if (currentMs != previousMs) {
-            return currentMs > previousMs;
-        }
-        return Long.parseLong(current[1]) > Long.parseLong(previous[1]);
-    }
 }

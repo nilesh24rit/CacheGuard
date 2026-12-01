@@ -42,7 +42,35 @@ class LoginEventServiceTest {
             assertThat(events).hasSize(2);
             assertThat(events.get(0).getValue().get("deviceCount")).isEqualTo("1");
             assertThat(events.get(1).getValue().get("deviceCount")).isEqualTo("2");
+            assertThat(loginEventService.getRecentEvents(username, 1))
+                    .singleElement()
+                    .satisfies(event -> assertThat(event.get("deviceId")).isEqualTo("device-two"));
         } finally {
+            redisTemplate.delete(streamKey);
+            redisTemplate.delete(devicesKey);
+            redisTemplate.opsForSet().remove("active:usernames", username);
+        }
+    }
+
+    @Test
+    void bloomCommandFailureStillRecordsEventAndDeviceTelemetry() {
+        String username = "test-" + UUID.randomUUID();
+        String streamKey = "login:stream:" + username;
+        String devicesKey = "devices:hll:" + username;
+        String bloomKey = "creds:bloom:attempts";
+        try {
+            // A string at the Bloom key makes BF.ADD return WRONGTYPE in Redis Stack.
+            redisTemplate.opsForValue().set(bloomKey, "wrong-type");
+
+            loginEventService.recordAttempt(
+                    new LoginRequest(username, "synthetic-value", "192.0.2.3", "device-a"), false);
+
+            var events = redisTemplate.<String, String>opsForStream().range(streamKey, Range.unbounded());
+            assertThat(events).hasSize(1);
+            assertThat(events.get(0).getValue().get("knownCredential")).isEqualTo("false");
+            assertThat(events.get(0).getValue().get("deviceCount")).isEqualTo("1");
+        } finally {
+            redisTemplate.delete(bloomKey);
             redisTemplate.delete(streamKey);
             redisTemplate.delete(devicesKey);
             redisTemplate.opsForSet().remove("active:usernames", username);
