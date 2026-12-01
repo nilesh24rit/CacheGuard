@@ -3,6 +3,7 @@ package com.cacheguard.controller;
 import com.cacheguard.config.RiskProperties;
 import com.cacheguard.model.LoginRequest;
 import com.cacheguard.model.LoginResult;
+import com.cacheguard.service.DemoAuthenticationService;
 import com.cacheguard.service.LoginEventService;
 import com.cacheguard.service.RiskService;
 import com.cacheguard.service.StatsService;
@@ -26,22 +27,19 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api")
 public class AuthController {
 
-    private static final Map<String, String> VALID_CREDENTIALS = Map.of(
-            "admin", "secret",
-            "alice", "password123",
-            "bob", "letmein"
-    );
-
     private final LoginEventService loginEventService;
+    private final DemoAuthenticationService demoAuthenticationService;
     private final RiskService riskService;
     private final RiskProperties riskProperties;
     private final StatsService statsService;
 
     public AuthController(LoginEventService loginEventService,
+                          DemoAuthenticationService demoAuthenticationService,
                           RiskService riskService,
                           RiskProperties riskProperties,
                           StatsService statsService) {
         this.loginEventService = loginEventService;
+        this.demoAuthenticationService = demoAuthenticationService;
         this.riskService = riskService;
         this.riskProperties = riskProperties;
         this.statsService = statsService;
@@ -88,8 +86,7 @@ public class AuthController {
         }
 
         // Normal flow – score is below allowScoreMax
-        String expected = VALID_CREDENTIALS.get(request.username());
-        boolean success = expected != null && expected.equals(request.password());
+        boolean success = demoAuthenticationService.authenticate(request.username(), request.password());
 
         LoginResult result = new LoginResult(
                 success,
