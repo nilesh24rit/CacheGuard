@@ -1,149 +1,148 @@
-<div align="center">
+# CacheGuard
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:DC382D,100:6DB33F&height=200&section=header&text=CacheGuard&fontSize=62&fontColor=ffffff&animation=fadeIn&fontAlignY=38&desc=Redis-backed%20protection%20for%20Spring%20Boot%20services&descAlignY=60&descSize=18" alt="CacheGuard banner" />
+CacheGuard is a local security demo built with Java 25, Spring Boot 3.5, Redis Stack, and a React dashboard. It demonstrates Redis-backed sliding-window rate limiting and a sample login-risk pipeline. The built React dashboard is served by Spring Boot at `http://localhost:8080/`.
 
-<p>
-  <img src="https://img.shields.io/badge/Java-25-ED8B00?style=for-the-badge&logo=openjdk&logoColor=white" alt="Java 25" />
-  <img src="https://img.shields.io/badge/Spring%20Boot-3.x-6DB33F?style=for-the-badge&logo=springboot&logoColor=white" alt="Spring Boot 3" />
-  <img src="https://img.shields.io/badge/Redis%20Stack-DC382D?style=for-the-badge&logo=redis&logoColor=white" alt="Redis Stack" />
-  <img src="https://img.shields.io/badge/Docker-Compose-2496ED?style=for-the-badge&logo=docker&logoColor=white" alt="Docker Compose" />
-  <img src="https://img.shields.io/badge/Maven-3.6.3+-C71A36?style=for-the-badge&logo=apachemaven&logoColor=white" alt="Maven" />
-</p>
+This is a learning/demo project. Its in-memory credential map is not production authentication, the CAPTCHA response is only an unverified challenge signal, and its risk signals are examples rather than a complete security product.
 
-<p>
-  <a href="#-quick-start"><b>Quick Start</b></a> ·
-  <a href="#-architecture"><b>Architecture</b></a> ·
-  <a href="#%EF%B8%8F-configuration"><b>Configuration</b></a> ·
-  <a href="#-api"><b>API</b></a>
-</p>
-
-</div>
-
----
-
-## ✨ Overview
-
-**CacheGuard** is a Spring Boot 3.x service built on **Java 25** that uses **Redis Stack** for caching and Redis-backed workflows such as rate limiting. Redis handles the fast, shared state, and Spring Boot handles the application logic.
-
-The whole stack comes up with a single command, and **RedisInsight** is included so you can see what's happening inside Redis as it happens.
-
-## 🚀 Highlights
-
-| | Feature | Details |
-|---|---|---|
-| ⚡ | **Redis-powered** | Low-latency caching and shared state on Redis Stack |
-| 🛡️ | **Rate limiting** | Redis-backed request guarding for your endpoints |
-| 🐳 | **One-command setup** | `docker compose up --build` starts the app and Redis together |
-| 🔍 | **Built-in visibility** | RedisInsight UI on port `8001` |
-| ❤️ | **Health endpoint** | `GET /api/health` verifies the live Redis connection |
-| 🔧 | **Env-driven config** | Override host, port and timeout without touching code |
-
-## 🏗️ Architecture
+## Architecture
 
 ```mermaid
 flowchart LR
-    C([👤 Client]) -->|HTTP :8080| A
-
-    subgraph Docker Compose
-        A["🍃 CacheGuard<br/>Spring Boot 3 · Java 25"]
-        R[("🔴 Redis Stack<br/>:6379")]
-        I["🔍 RedisInsight<br/>:8001"]
-        A <-->|Spring Data Redis| R
-        I -.->|inspect| R
-    end
-
-    style A fill:#6DB33F,stroke:#3d6b22,color:#fff
-    style R fill:#DC382D,stroke:#8a1f18,color:#fff
-    style I fill:#2b2b2b,stroke:#555,color:#fff
+  Browser -->|React dashboard| App[Spring Boot :8080]
+  App -->|Lua rate limit, counters, streams, sorted set| Redis[(Redis Stack :6379)]
+  Console[React source in console/] -->|pnpm build integrates static assets| App
+  Harness[Python demo script] --> App
 ```
 
-## ⚡ Quick Start
+- `RateLimiterFilter` applies an atomic Redis Lua sliding window to `/api` routes, grouping paths with usernames into route buckets.
+- `LoginEventService` stores demo login events in Redis Streams, device IDs in per-user HyperLogLogs, and repeat-credential fingerprints in a Redis Bloom Filter.
+- `StreamConsumerWorker` scans login events and updates per-user scores in the Redis `risk:hotlist` sorted set.
+- Redis Stack is required because the demo uses Bloom Filter commands. HyperLogLog counts are estimates, not exact device totals.
+- The dashboard reads cumulative counters, the risk hotlist, and recent events from the API. It does not invent historical traffic data or Redis topology measurements.
 
-### 🐳 Option 1 — Docker Compose (recommended)
+## Run with Docker on Windows 11
 
-```bash
-git clone https://github.com/nilesh24rit/CacheGuard.git
-cd CacheGuard
-docker compose up --build
+Install Docker Desktop with its Linux container engine enabled. In PowerShell, from the repository folder:
+
+```powershell
+docker compose up --build -d
+docker compose ps
+Invoke-RestMethod http://localhost:8080/api/health
 ```
 
-| Service | What it is | URL |
-|---|---|---|
-| 🍃 `app` | CacheGuard (Spring Boot) | http://localhost:8080 |
-| 🔴 `redis` | `redis/redis-stack` | `localhost:6379` |
-| 🔍 RedisInsight | Redis GUI | http://localhost:8001 |
+Open [http://localhost:8080/](http://localhost:8080/). Redis Stack is available on `localhost:6379`; RedisInsight is available on `http://localhost:8001/`.
 
-### 💻 Option 2 — Run locally
+Redis data is stored in a named local Docker volume. Stop and restart without deleting it:
 
-Start Redis Stack first (for example via `docker compose up redis`), then:
+```powershell
+docker compose stop
+docker compose start
+```
 
-```bash
+Stop and remove containers while keeping data:
+
+```powershell
+docker compose down
+```
+
+Reset only this local demo's data by removing its named volume:
+
+```powershell
+docker compose down --volumes
+```
+
+The last command deletes the demo's Redis data. Never run `FLUSHALL` against a Redis instance that might be shared or used for production.
+
+## Run locally with Spring Boot
+
+Install Java 25, Maven, Node.js 22, Corepack/pnpm, Docker Desktop, and Python 3.9 or later. Start Redis Stack:
+
+```powershell
+docker compose up -d redis
+```
+
+Build the React app and integrate its current hashed bundles into Spring Boot's static resources, then start the service:
+
+```powershell
+corepack pnpm@10.4.1 install --frozen-lockfile
+corepack pnpm@10.4.1 --dir console run build
 mvn spring-boot:run
 ```
 
-### 📋 Requirements
+For frontend-only development, run `corepack pnpm@10.4.1 --dir console dev`; Vite proxies `/api` to `http://localhost:8080`. Set `CACHEGUARD_API_TARGET` to change that development proxy target.
 
-- ☕ **Java 25**
-- 📦 **Maven 3.6.3+**
-- 🐳 **Docker & Docker Compose** (for local Redis Stack)
+## Rate limit and proxy settings
 
-## 🔌 API
+| Environment variable | Default | Meaning |
+| --- | ---: | --- |
+| `CACHEGUARD_RATE_LIMIT_MAX_REQUESTS` | `200` | Allowed requests in one window |
+| `CACHEGUARD_RATE_LIMIT_WINDOW_SECONDS` | `60` | Sliding-window length |
+| `CACHEGUARD_TRUSTED_PROXIES` | empty | Exact immediate peer IPs allowed to supply `X-Forwarded-For` |
+| `REDIS_HOST` | `localhost` | Redis hostname |
+| `REDIS_PORT` | `6379` | Redis port |
+| `REDIS_TIMEOUT` | `2000ms` | Redis command timeout |
 
-### `GET /api/health`
+Forwarded addresses are ignored unless the socket's immediate peer exactly matches a configured trusted proxy. When Redis is unavailable, API requests fail closed with HTTP 503. Do not trust arbitrary networks or enable forwarded-IP trust on an internet-facing instance without a controlled proxy.
 
-Sends a Redis `PING` and returns `OK` when the connection works.
+## Demo login and risk signals
 
-```bash
-curl http://localhost:8080/api/health
-# OK
+The sample login endpoint accepts `username`, `password`, and optional `ip` and `deviceId` values. Its hardcoded accounts are strictly for local demonstration:
+
+| Username | Demo password |
+| --- | --- |
+| `admin` | `secret` |
+| `alice` | `password123` |
+| `bob` | `letmein` |
+
+The login route checks the current score before checking the demo credentials. At `allowScoreMax` (default `30`) it returns `requiresCaptcha: true`; this project has no challenge-verification endpoint, so that response does not prove a user solved a CAPTCHA. At `captchaScoreMax` (default `60`) it returns HTTP 403. The default score threshold and weights are configured in `src/main/resources/application.yml`.
+
+The Bloom Filter only records whether a username/password pair was seen before in this demo. A repeated pair is not evidence that the password is compromised, and a Bloom Filter can report false positives. The credential fingerprint is a plain SHA-256 digest, which is vulnerable to guessing if Redis data is exposed. Do not use real passwords with this demo.
+
+## API
+
+| Method and path | Response |
+| --- | --- |
+| `GET /api/health` | `OK` when Redis responds to `PING` |
+| `GET /api/stats` | `totalRequests`, `blockedCount`, `flaggedCount`, `hotlistSize` |
+| `GET /api/hotlist?top=10` | `{ count, entries: [{ username, score }] }` |
+| `GET /api/risk/{username}` | `{ username, score }` |
+| `GET /api/events/{username}?limit=20` | `{ username, count, events }` newest first |
+| `POST /api/login` | Demo login result, challenge signal, or HTTP 403 risk block |
+
+`/api/stats` counters are cumulative Redis counters. `blockedCount` combines rate-limit and risk-gate blocks. The API does not provide traffic history, Redis latency/topology, or scored reasons for a hotlist entry; the dashboard labels these unavailable.
+
+## Python demo scenarios
+
+Install `requests` and run a mode from the repository root:
+
+```powershell
+py -3 -m pip install -r scripts/requirements.txt
+py -3 scripts/load_test.py --normal
+py -3 scripts/load_test.py --attack
+py -3 scripts/load_test.py --stuffing
 ```
 
-## ⚙️ Configuration
+See [scripts/README.md](scripts/README.md) for Windows setup, optional trusted-proxy IP simulation, options, and reset instructions. `py -3` is preferred on Windows; `python` also works if it points to the intended interpreter.
 
-Redis settings live in [`src/main/resources/application.yml`](src/main/resources/application.yml) and can be overridden with environment variables.
+## Tests and builds
 
-| Property | Env variable | Default |
-|---|---|---|
-| `spring.data.redis.host` | `REDIS_HOST` | `localhost` |
-| `spring.data.redis.port` | `REDIS_PORT` | `6379` |
-| `spring.data.redis.timeout` | `REDIS_TIMEOUT` | `2000ms` |
-
-<details>
-<summary><b>Example: pointing at a remote Redis</b></summary>
-
-```bash
-REDIS_HOST=my-redis.example.com \
-REDIS_PORT=6380 \
-REDIS_TIMEOUT=3000ms \
-mvn spring-boot:run
+```powershell
+mvn test
+mvn package
+corepack pnpm@10.4.1 --dir console run check
+corepack pnpm@10.4.1 --dir console run build
+py -3 -m unittest discover -s scripts -p "test_*.py" -v
+docker compose config
 ```
 
-</details>
+The Docker build runs the same frontend build and embeds its generated static resources. The production assets in `src/main/resources/static` are generated by the frontend build; do not copy hashed bundles by hand.
 
-## 📁 Project Structure
+## Known limitations
 
-```text
-CacheGuard
-├── src/                  # Spring Boot application source
-├── Dockerfile            # Container image for the app
-├── docker-compose.yml    # App + Redis Stack
-└── pom.xml               # Maven build (Java 25, Spring Boot 3.x)
-```
-
-## 🧰 Tech Stack
-
-<p>
-  <img src="https://skillicons.dev/icons?i=java,spring,redis,docker,maven&theme=dark" alt="Tech stack" />
-</p>
-
-## 👤 Author
-
-**Nilesh** · [@nilesh24rit](https://github.com/nilesh24rit)
-
-<div align="center">
-
-⭐ If you find this useful, consider giving the repo a star.
-
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:6DB33F,100:DC382D&height=100&section=footer" alt="footer" />
-
-</div>
+- Demo credentials are hardcoded; there is no production authentication, session handling, or verified CAPTCHA flow.
+- The login event `ip` field comes from the request body and is client-claimed. Network identity for rate limiting comes from the socket unless a configured proxy is trusted.
+- Bloom Filter detections are probabilistic and the SHA-256 credential fingerprint is not suitable for protecting real passwords.
+- HyperLogLog is approximate; current worker scoring and per-user state need careful limits before this pattern is used beyond a local demo.
+- Counters are cumulative and Redis-backed. There are no time-series traffic metrics or Redis topology measurements.
+- Redis Stack is a required dependency; a plain Redis image does not provide the Bloom Filter module commands.
+- The usage guide PDF in `docs/` is retained as supplemental material and may describe an older interface.
