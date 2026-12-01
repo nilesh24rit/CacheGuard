@@ -94,7 +94,7 @@ The sample login endpoint accepts `username`, `password`, and optional `ip` and 
 | `alice` | `password123` |
 | `bob` | `letmein` |
 
-The login route checks the current score before checking the demo credentials. At `allowScoreMax` (default `30`) it returns `requiresCaptcha: true`; this project has no challenge-verification endpoint, so that response does not prove a user solved a CAPTCHA. At `captchaScoreMax` (default `60`) it returns HTTP 403. The default score threshold and weights are configured in `src/main/resources/application.yml`.
+The login route checks the current score before checking the demo credentials. At `allowScoreMax` (default `30`) it returns `requiresCaptcha: true`; this project has no challenge-verification endpoint, so that response does not prove a user solved a CAPTCHA. At `captchaScoreMax` (default `60`) it returns HTTP 403. For each event, the worker adds `deviceSpikePoints` (default `25`) when the event's recorded approximate device count exceeds `deviceCountThreshold` (default `3`), and `repeatedCredentialPoints` (default `15`) when that exact username/password fingerprint was already seen. The event score and worker cursor update atomically. Thresholds and weights are validated in `src/main/resources/application.yml`.
 
 The Bloom Filter only records whether a username/password pair was seen before in this demo. A repeated pair is not evidence that the password is compromised, and a Bloom Filter can report false positives. The credential fingerprint is a plain SHA-256 digest, which is vulnerable to guessing if Redis data is exposed. Do not use real passwords with this demo.
 
