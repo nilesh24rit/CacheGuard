@@ -1,6 +1,7 @@
 FROM node:22.14.0-alpine3.21 AS frontend
 WORKDIR /workspace
 COPY console/package.json console/pnpm-lock.yaml ./console/
+COPY console/patches ./console/patches
 RUN corepack enable && corepack prepare pnpm@10.4.1 --activate \
     && cd console && pnpm install --frozen-lockfile
 COPY console ./console
