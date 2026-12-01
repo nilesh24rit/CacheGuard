@@ -160,7 +160,6 @@ button { cursor: pointer; }
 @keyframes fadeUp { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes scan { 0%, 100% { top: 24%; opacity: 0; } 20% { opacity: .75; } 70% { opacity: .45; } 88% { top: 76%; opacity: 0; } }
 @media (pointer: coarse) { .cursor-dot, .cursor-ring { display: none; } }
-@media (pointer: fine) { .app-shell, .app-shell button, .app-shell a, .app-shell input { cursor: none; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; transition-duration: .01ms !important; } }
 @media (max-width: 1023px) { .sidebar-copy { display: none; } .sidebar-shell { width: 76px !important; } .sidebar-brand { justify-content: center; } .nav-button { justify-content: center; padding-left: 0; padding-right: 0; } .main-shell { margin-left: 76px !important; } }
 @media (max-width: 767px) { .sidebar-shell { display: none; } .main-shell { margin-left: 0 !important; } .mobile-topbar { display: flex !important; } .hero-grid { grid-template-columns: 1fr !important; } .hero-orb-wrap { display: none; } }
