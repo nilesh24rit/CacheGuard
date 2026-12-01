@@ -31,7 +31,7 @@ class LoginEventServiceTest {
     void storesTheApproximateDeviceCountWithEachHistoricalEvent() {
         String username = "test-" + UUID.randomUUID();
         LoginRequest first = new LoginRequest(username, "guess-one", "192.0.2.1", "device-one");
-        LoginRequest second = new LoginRequest(username, "guess-two", "192.0.2.2", "device-two");
+        LoginRequest second = new LoginRequest(username, "guess-one", "192.0.2.2", "device-two");
         String streamKey = "login:stream:" + username;
         String devicesKey = "devices:hll:" + username;
         try {
@@ -42,6 +42,8 @@ class LoginEventServiceTest {
             assertThat(events).hasSize(2);
             assertThat(events.get(0).getValue().get("deviceCount")).isEqualTo("1");
             assertThat(events.get(1).getValue().get("deviceCount")).isEqualTo("2");
+            assertThat(events.get(0).getValue().get("knownCredential")).isEqualTo("false");
+            assertThat(events.get(1).getValue().get("knownCredential")).isEqualTo("true");
             assertThat(loginEventService.getRecentEvents(username, 1))
                     .singleElement()
                     .satisfies(event -> assertThat(event.get("deviceId")).isEqualTo("device-two"));
