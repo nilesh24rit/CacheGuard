@@ -36,11 +36,6 @@ public class StreamConsumerWorker {
     // Upper bound of newly scored events per user per tick.
     private static final int MAX_EVENTS_PER_POLL = 100;
 
-    // Points awarded when device count exceeds the threshold
-    private static final double DEVICE_THRESHOLD_POINTS = 25.0;
-    // Points awarded for a known credential pattern
-    private static final double CREDENTIAL_PATTERN_POINTS = 15.0;
-
     private final LoginEventService loginEventService;
     private final AnomalyDetectionService anomalyDetectionService;
     private final RiskService riskService;
@@ -84,7 +79,6 @@ public class StreamConsumerWorker {
             }
 
             int processed = 0;
-            String newestProcessedId = null;
             for (var entry : entries) {
                 if (!isNewer(entry.getId().getValue(), lastProcessedId)) {
                     continue; // scored in an earlier tick
@@ -103,39 +97,46 @@ public class StreamConsumerWorker {
                 boolean knownCredential = Boolean.parseBoolean(
                         body.getOrDefault("knownCredential", "false"));
 
-                AnomalySignal signal =
-                        anomalyDetectionService.evaluate(username, knownCredential);
+                int deviceCountAtRecord;
+                try {
+                    deviceCountAtRecord = Integer.parseInt(body.getOrDefault("deviceCount", "-1"));
+                } catch (NumberFormatException ex) {
+                    log.warning(String.format(
+                            "[StreamWorker] malformed deviceCount for user=%s entry=%s",
+                            username, entry.getId().getValue()));
+                    riskService.scoreEventOnce(username, lastIdKey,
+                            entry.getId().getValue(), 0.0);
+                    processed++;
+                    continue;
+                }
+                AnomalySignal signal = anomalyDetectionService.evaluate(
+                        deviceCountAtRecord, knownCredential);
 
-                // Accumulate risk score based on anomaly signals
-                if (signal.deviceCount() > riskProperties.deviceCountThreshold()) {
-                    riskService.updateRiskScore(username, DEVICE_THRESHOLD_POINTS);
+                double points = 0.0;
+                if (signal.deviceCount() >= 0
+                        && signal.deviceCount() > riskProperties.deviceCountThreshold()) {
+                    points += riskProperties.deviceSpikePoints();
                     log.info(String.format(
-                            "[StreamWorker] user=%s device spike detected (%d > %d), +%d risk pts",
+                            "[StreamWorker] user=%s device spike detected (%d > %d), +%.1f risk pts",
                             username, signal.deviceCount(), riskProperties.deviceCountThreshold(),
-                            (int) DEVICE_THRESHOLD_POINTS));
+                            riskProperties.deviceSpikePoints()));
                 }
 
                 if (signal.isKnownCredentialPattern()) {
-                    riskService.updateRiskScore(username, CREDENTIAL_PATTERN_POINTS);
+                    points += riskProperties.repeatedCredentialPoints();
                     log.info(String.format(
-                            "[StreamWorker] user=%s known credential pattern, +%d risk pts",
-                            username, (int) CREDENTIAL_PATTERN_POINTS));
+                            "[StreamWorker] user=%s known credential pattern, +%.1f risk pts",
+                            username, riskProperties.repeatedCredentialPoints()));
                 }
 
-                double currentRisk = riskService.getRiskScore(username);
+                double currentRisk = riskService.scoreEventOnce(
+                        username, lastIdKey, entry.getId().getValue(), points);
                 log.info(String.format(
                         "[StreamWorker] user=%s device=%s result=%s ts=%s | devices=%d knownCred=%b risk=%.1f",
                         username, deviceId, result, timestamp,
                         signal.deviceCount(), signal.isKnownCredentialPattern(), currentRisk));
 
-                newestProcessedId = entry.getId().getValue();
                 processed++;
-            }
-
-            // Advance the cursor only for entries that were actually scored,
-            // so each event contributes its points exactly once.
-            if (newestProcessedId != null) {
-                redisTemplate.opsForValue().set(lastIdKey, newestProcessedId);
             }
         }
     }

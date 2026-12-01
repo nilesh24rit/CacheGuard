@@ -76,17 +76,6 @@ public class LoginEventService {
             rawConnection.close();
         }
 
-        // --- Redis Stream XADD ---
-        String streamKey = STREAM_PREFIX + request.username();
-        Map<String, String> fields = Map.of(
-                "ip", request.ip() != null ? request.ip() : "unknown",
-                "deviceId", request.deviceId() != null ? request.deviceId() : "unknown",
-                "result", String.valueOf(success),
-                "timestamp", Instant.now().toString(),
-                "knownCredential", String.valueOf(knownCredential)
-        );
-        redisTemplate.opsForStream().add(streamKey, fields);
-
         // --- HyperLogLog PFADD (raw command via execute) ---
         String hllKey = HLL_PREFIX + request.username();
         String deviceId = request.deviceId() != null ? request.deviceId() : "unknown";
@@ -96,6 +85,20 @@ public class LoginEventService {
                         hllKey.getBytes(StandardCharsets.UTF_8),
                         deviceId.getBytes(StandardCharsets.UTF_8)
                 ));
+        Long deviceCount = redisTemplate.opsForHyperLogLog().size(hllKey);
+
+        // Snapshot the approximate count before publishing the event. The worker
+        // must not use a later HLL value when it scores this historical entry.
+        String streamKey = STREAM_PREFIX + request.username();
+        Map<String, String> fields = Map.of(
+                "ip", request.ip() != null ? request.ip() : "unknown",
+                "deviceId", deviceId,
+                "result", String.valueOf(success),
+                "timestamp", Instant.now().toString(),
+                "knownCredential", String.valueOf(knownCredential),
+                "deviceCount", String.valueOf(deviceCount == null ? 0 : deviceCount)
+        );
+        redisTemplate.opsForStream().add(streamKey, fields);
 
         // --- Track active username in a Redis Set ---
         redisTemplate.opsForSet().add(ACTIVE_USERS_KEY, request.username());

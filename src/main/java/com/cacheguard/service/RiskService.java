@@ -4,6 +4,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.data.redis.core.script.RedisScript;
+import org.springframework.scripting.support.ResourceScriptSource;
 import org.springframework.stereotype.Service;
 
 /**
@@ -20,9 +24,15 @@ public class RiskService {
     private static final String RISK_HOTLIST_KEY = "risk:hotlist";
 
     private final StringRedisTemplate redisTemplate;
+    private final RedisScript<String> scoreEventOnceScript;
 
     public RiskService(StringRedisTemplate redisTemplate) {
         this.redisTemplate = redisTemplate;
+        DefaultRedisScript<String> script = new DefaultRedisScript<>();
+        script.setScriptSource(new ResourceScriptSource(
+                new ClassPathResource("scripts/score_event_once.lua")));
+        script.setResultType(String.class);
+        this.scoreEventOnceScript = script;
     }
 
     /**
@@ -36,6 +46,15 @@ public class RiskService {
         Double newScore = redisTemplate.opsForZSet().incrementScore(
                 RISK_HOTLIST_KEY, username, points);
         return newScore != null ? newScore : 0.0;
+    }
+
+    /** Awards points and advances the stream cursor exactly once in one Redis script. */
+    public double scoreEventOnce(String username, String cursorKey, String streamId, double points) {
+        String score = redisTemplate.execute(
+                scoreEventOnceScript,
+                List.of(RISK_HOTLIST_KEY, cursorKey),
+                username, streamId, Double.toString(points));
+        return score == null ? getRiskScore(username) : Double.parseDouble(score);
     }
 
     /**

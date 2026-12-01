@@ -33,3 +33,6 @@ cacheguard:
     # Score at or above this value: the login is hard-blocked with
     # HTTP 403 "Account locked due to suspicious activity".
     captchaScoreMax: 60.0
+    # Points awarded once per processed login event with a qualifying signal.
+    deviceSpikePoints: 25.0
+    repeatedCredentialPoints: 15.0
