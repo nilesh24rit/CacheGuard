@@ -41,7 +41,8 @@ public class RiskController {
         double score = riskService.getRiskScore(username);
         return ResponseEntity.ok(Map.of(
                 "username", username,
-                "score", score
+                "score", score,
+                "classification", riskService.classifyRisk(score)
         ));
     }
 

@@ -2,6 +2,7 @@ package com.cacheguard;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.cacheguard.model.RiskClassification;
 import com.cacheguard.service.RiskService;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -39,5 +40,13 @@ class RiskServiceTest {
             redisTemplate.delete(cursorKey);
             redisTemplate.opsForZSet().remove("risk:hotlist", username);
         }
+    }
+
+    @Test
+    void classifiesRiskUsingTheConfiguredLoginGateBoundaries() {
+        assertThat(riskService.classifyRisk(29.99)).isEqualTo(RiskClassification.LOW);
+        assertThat(riskService.classifyRisk(30.0)).isEqualTo(RiskClassification.MEDIUM);
+        assertThat(riskService.classifyRisk(59.99)).isEqualTo(RiskClassification.MEDIUM);
+        assertThat(riskService.classifyRisk(60.0)).isEqualTo(RiskClassification.HIGH);
     }
 }

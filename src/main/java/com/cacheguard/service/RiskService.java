@@ -1,5 +1,7 @@
 package com.cacheguard.service;
 
+import com.cacheguard.config.RiskProperties;
+import com.cacheguard.model.RiskClassification;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -25,9 +27,11 @@ public class RiskService {
 
     private final StringRedisTemplate redisTemplate;
     private final RedisScript<String> scoreEventOnceScript;
+    private final RiskProperties riskProperties;
 
-    public RiskService(StringRedisTemplate redisTemplate) {
+    public RiskService(StringRedisTemplate redisTemplate, RiskProperties riskProperties) {
         this.redisTemplate = redisTemplate;
+        this.riskProperties = riskProperties;
         DefaultRedisScript<String> script = new DefaultRedisScript<>();
         script.setScriptSource(new ResourceScriptSource(
                 new ClassPathResource("scripts/score_event_once.lua")));
@@ -68,6 +72,11 @@ public class RiskService {
         return score != null ? score : 0.0;
     }
 
+    /** Classify a score using the same configured boundaries as the login risk gate. */
+    public RiskClassification classifyRisk(double score) {
+        return RiskClassification.fromScore(score, riskProperties);
+    }
+
     /**
      * Return the top N riskiest usernames with their scores,
      * ordered from highest score to lowest.
@@ -92,6 +101,7 @@ public class RiskService {
                     Map<String, Object> map = new LinkedHashMap<>();
                     map.put("username", entry.getValue());
                     map.put("score", entry.getScore());
+                    map.put("classification", classifyRisk(entry.getScore() == null ? 0.0 : entry.getScore()));
                     return map;
                 })
                 .toList();

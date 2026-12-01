@@ -38,7 +38,8 @@ type Stats = {
   hotlistSize: number;
 };
 
-type HotlistEntry = { username: string; score: number };
+type RiskClassification = "LOW" | "MEDIUM" | "HIGH";
+type HotlistEntry = { username: string; score: number; classification: RiskClassification };
 type LoginEvent = { timestamp: string; ip: string; deviceId: string; result: string };
 type EventGroup = { username: string; events: LoginEvent[] };
 type ApiState = "loading" | "connected" | "disconnected";
@@ -48,7 +49,7 @@ const API_BASE = (import.meta.env.VITE_CACHEGUARD_API_URL ?? "").replace(/\/$/, 
 const SAMPLE_COMMANDS: Record<DemoMode, string> = {
   normal: "py -3 scripts/load_test.py --normal --url http://localhost:8080",
   attack: "py -3 scripts/load_test.py --attack --url http://localhost:8080",
-  stuffing: "py -3 scripts/load_test.py --stuffing --url http://localhost:8080",
+  stuffing: "py -3 scripts/load_test.py --stuffing --count 4 --url http://localhost:8080",
 };
 
 async function getJson<T>(path: string, signal: AbortSignal): Promise<T> {
@@ -87,10 +88,12 @@ function useCacheGuardData(paused: boolean) {
       if (!Number.isFinite(nextStats.totalRequests) || !Number.isFinite(nextStats.blockedCount) ||
           !Number.isFinite(nextStats.rateLimitedCount) || !Number.isFinite(nextStats.riskBlockedCount) ||
           !Number.isFinite(nextStats.flaggedCount) || !Number.isFinite(nextStats.hotlistSize) ||
-          !Array.isArray(hotlistPayload.entries)) throw new Error("Backend returned an unexpected response shape");
+          !Array.isArray(hotlistPayload.entries) || !hotlistPayload.entries.every((entry) =>
+            typeof entry.username === "string" && Number.isFinite(entry.score) &&
+            ["LOW", "MEDIUM", "HIGH"].includes(entry.classification),
+          )) throw new Error("Backend returned an unexpected response shape");
 
-      const nextHotlist = hotlistPayload.entries.filter((entry) =>
-        typeof entry.username === "string" && Number.isFinite(entry.score));
+      const nextHotlist = hotlistPayload.entries;
       const nextEvents = await Promise.all(nextHotlist.slice(0, 5).map(async ({ username }) => {
         const payload = await getJson<{ username: string; count: number; events: LoginEvent[] }>(
           `/api/events/${encodeURIComponent(username)}?limit=5`, controller.signal,
@@ -146,8 +149,11 @@ function Metric({ label, value, note, icon: Icon }: { label: string; value: stri
 
 function RunSampleDialog({ onClose, onRefresh }: { onClose: () => void; onRefresh: () => void }) {
   const [mode, setMode] = useState<DemoMode>("stuffing");
+  const [sampleUsername] = useState(() => `cacheguard-sample-${crypto.randomUUID().slice(0, 8)}`);
   const [copied, setCopied] = useState(false);
-  const command = SAMPLE_COMMANDS[mode];
+  const command = mode === "stuffing"
+    ? `${SAMPLE_COMMANDS[mode]} --username ${sampleUsername}`
+    : SAMPLE_COMMANDS[mode];
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(command);
@@ -184,7 +190,9 @@ function CommandPalette({ onClose, onSample, onRefresh }: { onClose: () => void;
 
 function exportHotlist(entries: HotlistEntry[]) {
   const escape = (value: string | number) => `"${String(value).replaceAll('"', '""')}"`;
-  const csv = ["username,score", ...entries.map((entry) => `${escape(entry.username)},${escape(entry.score)}`)].join("\r\n");
+  const csv = ["username,score,classification", ...entries.map((entry) =>
+    `${escape(entry.username)},${escape(entry.score)},${escape(entry.classification)}`,
+  )].join("\r\n");
   const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
   const anchor = document.createElement("a");
   anchor.href = url;
@@ -217,7 +225,7 @@ export default function Home() {
         {state === "loading" && <div role="status" className="glass mb-5 p-5 text-sm text-[#9aa9a5]">Connecting to CacheGuard and loading current Redis-backed data…</div>}
         <section id="traffic" aria-label="Request metrics" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5"><Metric label="Total API requests" value={number(stats?.totalRequests)} note="Since Redis counters were initialized" icon={Network} /><Metric label="Rate-limit blocks" value={number(stats?.rateLimitedCount)} note="HTTP 429 responses" icon={ShieldAlert} /><Metric label="Risk blocks" value={number(stats?.riskBlockedCount)} note="Login attempts blocked by the risk gate" icon={LockKeyhole} /><Metric label="CAPTCHA challenges" value={number(stats?.flaggedCount)} note="Unverified challenge responses" icon={Users} /><Metric label="Risk hotlist users" value={number(stats?.hotlistSize)} note="Current Redis risk hotlist size" icon={LockKeyhole} /></section>
         <section className="mt-5 grid gap-5 xl:grid-cols-[1.25fr_.75fr]"><article className="glass p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="eyebrow">Traffic shield</p><h2 className="display-font mt-1 text-lg font-bold">Request history</h2></div><span className="status-pill cyan">Unavailable</span></div><p className="mt-5 text-sm leading-6 text-[#8997b0]">The API exposes cumulative counters only. It does not provide time-series data, so a traffic chart and time-range selector are not available.</p></article><article className="glass p-5"><div className="flex items-center gap-2"><Database size={16} className="text-[#61d7ff]" /><div><p className="eyebrow">Redis topology</p><h2 className="display-font mt-1 text-lg font-bold">Not exposed by API</h2></div></div><p className="mt-5 text-sm leading-6 text-[#8997b0]">Stream counts, HyperLogLog counts, latency, and Redis health details are not included in the current API.</p></article></section>
-        <section id="hotlist" className="glass mt-5 overflow-hidden"><div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[.08] px-5 py-4"><div><p className="eyebrow">Risk hotlist · live API</p><h2 className="display-font mt-1 text-lg font-bold">Accounts by risk score</h2></div><button disabled={!stats || hotlist.length === 0} onClick={() => exportHotlist(hotlist)} className="glass-soft flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold disabled:opacity-40"><Download size={14} />Export CSV</button></div><div className="overflow-x-auto"><table className="w-full min-w-[440px] text-left text-sm"><thead className="text-xs text-[#8997b0]"><tr><th className="px-5 py-3">Username</th><th className="px-5 py-3">Risk score</th><th className="px-5 py-3">Signal reasons</th><th className="px-5 py-3">Details</th></tr></thead><tbody>{hotlist.map((entry) => <tr key={entry.username} className="border-t border-white/[.06]"><td className="px-5 py-3.5 font-medium">{entry.username}</td><td className="px-5 py-3.5 font-mono">{entry.score}</td><td className="px-5 py-3.5 text-xs text-[#8997b0]">Not provided by API</td><td className="px-5 py-3.5"><a className="text-xs text-[#a8eaff] underline underline-offset-4" href={`${API_BASE}/api/risk/${encodeURIComponent(entry.username)}`} target="_blank" rel="noreferrer">Open risk response</a></td></tr>)}{state === "connected" && hotlist.length === 0 && <tr><td colSpan={4} className="px-5 py-8 text-center text-sm text-[#8997b0]">No users are currently on the risk hotlist.</td></tr>}{state !== "connected" && <tr><td colSpan={4} className="px-5 py-8 text-center text-sm text-[#8997b0]">Live risk data is unavailable.</td></tr>}</tbody></table></div></section>
+        <section id="hotlist" className="glass mt-5 overflow-hidden"><div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[.08] px-5 py-4"><div><p className="eyebrow">Risk hotlist · live API</p><h2 className="display-font mt-1 text-lg font-bold">Accounts by risk score</h2></div><button disabled={!stats || hotlist.length === 0} onClick={() => exportHotlist(hotlist)} className="glass-soft flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold disabled:opacity-40"><Download size={14} />Export CSV</button></div><div className="overflow-x-auto"><table className="w-full min-w-[440px] text-left text-sm"><thead className="text-xs text-[#8997b0]"><tr><th className="px-5 py-3">Username</th><th className="px-5 py-3">Risk score</th><th className="px-5 py-3">Risk level</th><th className="px-5 py-3">Details</th></tr></thead><tbody>{hotlist.map((entry) => <tr key={entry.username} className="border-t border-white/[.06]"><td className="px-5 py-3.5 font-medium">{entry.username}</td><td className="px-5 py-3.5 font-mono">{entry.score}</td><td className="px-5 py-3.5 text-xs text-[#8997b0]">{entry.classification}</td><td className="px-5 py-3.5"><a className="text-xs text-[#a8eaff] underline underline-offset-4" href={`${API_BASE}/api/risk/${encodeURIComponent(entry.username)}`} target="_blank" rel="noreferrer">Open risk response</a></td></tr>)}{state === "connected" && hotlist.length === 0 && <tr><td colSpan={4} className="px-5 py-8 text-center text-sm text-[#8997b0]">No users are currently on the risk hotlist.</td></tr>}{state !== "connected" && <tr><td colSpan={4} className="px-5 py-8 text-center text-sm text-[#8997b0]">Live risk data is unavailable.</td></tr>}</tbody></table></div></section>
         <section id="events" className="glass mt-5 overflow-hidden"><div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[.08] px-5 py-4"><div><p className="eyebrow">Redis Streams · live API</p><h2 className="display-font mt-1 text-lg font-bold">Recent login events</h2><p className="mt-1 text-xs text-[#8997b0]">Events are available for users in the current hotlist.</p></div><button onClick={() => setShowEvents((value) => !value)} className="glass-soft rounded-lg px-3 py-2 text-xs font-semibold">{showEvents ? "Show fewer" : "View events"}</button></div>{showEvents && <div className="divide-y divide-white/[.06]">{eventGroups.flatMap((group) => group.events.map((event, index) => <div key={`${group.username}-${event.timestamp}-${index}`} className="grid gap-1 px-5 py-3 text-xs sm:grid-cols-[1fr_1.4fr_1fr_1fr]"><span className="font-medium">{group.username}</span><time className="text-[#8997b0]">{event.timestamp}</time><span className="text-[#8997b0]">Claimed IP: {event.ip}</span><span className="text-[#8997b0]">Result: {event.result}</span></div>))}{state === "connected" && eventGroups.every((group) => group.events.length === 0) && <p className="px-5 py-6 text-center text-sm text-[#8997b0]">No login events are available for current hotlist accounts.</p>}{state !== "connected" && <p className="px-5 py-6 text-center text-sm text-[#8997b0]">Live login event data is unavailable.</p>}</div>}</section>
         <section className="mt-5 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-white/[.08] bg-white/[.025] px-5 py-4"><div><p className="text-sm font-semibold text-[#dce8dd]">Sample harness</p><p className="mt-1 text-xs text-[#8997b0]">Copy a PowerShell command to run one of the included local scenarios.</p></div><button onClick={() => setShowSample(true)} className="glass-soft flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-bold"><TerminalSquare size={14} />Show commands</button></section>
         <footer className="flex flex-wrap justify-between gap-3 py-6 text-xs text-[#667773]"><span>CacheGuard Console</span><span className="flex items-center gap-2"><Clock3 size={13} />{paused ? "Polling paused" : statusText}</span></footer>
