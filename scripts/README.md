@@ -1,185 +1,69 @@
-# CacheGuard demo scripts
+# CacheGuard demo harness
 
-`load_test.py` drives the running CacheGuard service with synthetic traffic so
-you can prove, end to end, that:
+`load_test.py` sends synthetic traffic to a CacheGuard instance already running at `http://localhost:8080`. It supports normal traffic, a rate-limit burst, and repeated login attempts. It never starts the application or runs operating-system commands.
 
-1. the Redis sliding-window **rate limiter** rejects bursts with `429`, and
-2. the **anomaly detection** pipeline (login stream -> HyperLogLog/Bloom filter
-   -> worker -> risk hotlist) flags credential-stuffing attempts.
+## Windows 11 setup
 
-## Prerequisites
+Start Docker Desktop, then from the repository root run:
 
-- Docker with Docker Compose (runs Redis Stack + the app)
-- Python 3.9+ with the `requests` library:
-
-```bash
-python -m pip install requests     # Windows: py -3 -m pip install requests
+```powershell
+docker compose up --build -d
+Invoke-RestMethod http://localhost:8080/api/health
 ```
 
-## 1. Start the app
+Install Python 3.9 or later from python.org if `py -3 --version` does not work. Install the script dependency:
 
-From the repository root:
-
-```bash
-docker compose up --build
+```powershell
+py -3 -m pip install -r scripts/requirements.txt
 ```
 
-This starts:
+If the Python launcher is unavailable, use `python` in the commands below. Do not use `python3.exe` from the WindowsApps alias.
 
-- `redis` - Redis Stack on `6379` (RedisInsight on `8001`)
-- `app` - the Spring Boot service on `8080`
+## Scenarios
 
-Wait for the container to come up, then verify:
+Run exactly one mode:
 
-```bash
-curl http://localhost:8080/api/health
-# OK
+```powershell
+py -3 scripts/load_test.py --normal
+py -3 scripts/load_test.py --attack
+py -3 scripts/load_test.py --stuffing
 ```
 
-> **Clean slate:** Redis data lives inside the container, so
-> `docker compose down && docker compose up -d` gives you an empty database.
-> The rate-limit window also resets itself after 60 seconds without traffic.
+- `--normal` sends a small set of health requests.
+- `--attack` sends 600 requests from the same connection address. On a clean 60-second window this should include HTTP 429 responses.
+- `--stuffing` sends repeated login attempts for one username with deterministic device IDs, then polls `/api/hotlist` for that account for up to seven seconds. It reports detection only if the API confirms the username is present.
 
-All script commands below assume the default URL `http://localhost:8080`
-(override with `--url`).
+The login request contains a test IP value in its JSON body; this is client-supplied event data, not a verified network address. By default the script does not send `X-Forwarded-For`, and the rate limiter uses the socket's remote address.
 
-## 2. Normal traffic (`--normal`)
+To test forwarded-IP handling against a locally running Spring process, configure the immediate local peer as trusted in the same PowerShell session before starting Spring Boot:
 
-A few requests per second, rotating across five source IPs, against
-`/api/health`. Nothing here should ever be rate-limited.
-
-```bash
-python scripts/load_test.py --normal
+```powershell
+$env:CACHEGUARD_TRUSTED_PROXIES = "127.0.0.1,::1"
+mvn spring-boot:run
 ```
 
-Defaults: 20 requests, 0.3 s apart (about 3 requests/sec), IPs
-`198.51.100.1`-`198.51.100.5`.
+Then run a scenario with `--spoof-source-ips`. Only configure addresses for proxies you control. Do not trust arbitrary networks or enable this setting for an internet-facing app.
 
-**Successful output:**
+## Options
 
-```
-[normal] sending 20 requests to /api/health
-[normal] rotating 5 source IPs, delay=0.3s
-[normal] done -> 200: 20
-[normal] OK: all responses were 200, no rate limiting triggered
+```powershell
+py -3 scripts/load_test.py --help
 ```
 
-Exit code `0`.
+Useful options include `--url`, `--count`, `--delay`, `--timeout`, `--workers`, `--username`, `--wait`, and `--top`. Counts, timeouts, IPs, usernames, and URL format are checked before sending requests. Output includes the HTTP status distribution and actual request failures.
 
-## 3. Rate-limit attack (`--attack`)
+## Tests
 
-Hundreds of requests per second from **one fixed IP** (`203.0.113.10`) at
-`/api/health`. The gateway allows 200 requests per 60-second window per
-IP+endpoint, so the burst gets split into `200` vs `429` responses, which the
-script counts for you.
-
-```bash
-python scripts/load_test.py --attack
+```powershell
+py -3 -m unittest discover -s scripts -p "test_*.py" -v
 ```
 
-Defaults: 600 requests, 8 worker threads, 0.002 s delay per request.
+## Stop and reset the local demo
 
-**Successful output (fresh window):**
-
-```
-[attack] sending 600 requests to /api/health from fixed IP 203.0.113.10
-[attack] 8 workers, delay=0.002s per request
-[attack] finished 600 requests in 2.3s (~265 req/s)
-[attack] 200 OK:           200
-[attack] 429 rate-limited: 400
-[attack] OK: rate limiting is working: 400 of 600 requests were blocked with 429
+```powershell
+docker compose stop
+docker compose start
+docker compose down
 ```
 
-Exit code `0` as long as at least one `429` was seen.
-
-Notes:
-
-- The first 200 requests in a fresh window pass; everything else is blocked.
-  Exact counts vary with timing.
-- The window key is `ratelimit:<ip>:<endpoint>`. Re-running within 60 seconds
-  starts against an already-exhausted window (expect all `429`s). Wait a
-  minute or pick a fresh key: `--ip 203.0.113.11`.
-- You can also watch `blockedCount` climb in `GET /api/stats` or in the
-  dashboard at `http://localhost:8080/dashboard.html`.
-
-## 4. Credential stuffing (`--stuffing`)
-
-One username, one guessed password, sprayed at `POST /api/login` from **many
-unique fake deviceIds** while source IPs rotate through `192.0.2.0/24`, so the
-per-IP rate limiter never fires. Detection therefore has to come from the
-anomaly pipeline: the per-user device HyperLogLog exceeds the device threshold
-(3) and the credential is retried, so the worker awards risk points and the
-account lands on the hotlist. The script then calls `GET /api/hotlist`
-**itself** and prints the top flagged usernames to prove it.
-
-```bash
-python scripts/load_test.py --stuffing
-```
-
-Defaults: 40 attempts, 0.05 s apart, target user `alice`, guessed password
-`Spring2026!`, then waits 7 s for the worker (it polls every 5 s) and fetches
-the top 10 hotlist entries.
-
-**Successful output:**
-
-```
-[stuffing] sending 40 login attempts for user 'alice'
-[stuffing] one password, 40 unique fake deviceIds, rotating fake IPs, delay=0.05s
-[stuffing] done -> 200: 23, 403: 17
-[stuffing] outcomes: invalid: 23, locked: 17
-[stuffing] the risk gate kicked in mid-attack (CAPTCHA/lock) while the risk score was climbing
-[stuffing] the anomaly worker scans login events every 5s; GET /api/hotlist shows the flagged usernames
-[stuffing] waiting 7s for the anomaly worker (it polls every 5s)...
-[stuffing] GET /api/hotlist?top=10 -> 1 entries (top flagged usernames)
-  #1 alice                score=905.0  <-- stuffed account
-[stuffing] OK: 'alice' is on the hotlist - anomaly detection flagged the stuffing attempt
-```
-
-Exit code `0` only when the targeted username appears on the hotlist.
-
-Notes:
-
-- The split between `invalid` responses and `CAPTCHA`/`403` rejections, and
-  the final score, depend on where the 5-second worker tick lands relative to
-  the run (e.g. 23 recorded attempts score 23x25 device + 22x15 repeat-
-  credential = 905 points). What matters is that the account is flagged with
-  a non-zero score, and that the score then stays put - each stream event is
-  scored exactly once.
-- Later attempts in a run may already come back as
-  `CAPTCHA verification required` or `403 Account locked` - that is the risk
-  gate reacting to the climbing score, which is part of the demo.
-- The app also logs each detection, e.g.
-  `[StreamWorker] user=alice device spike detected (40 > 3), +25 risk pts`.
-- `GET /api/events/alice` shows the raw login stream if you want to inspect
-  the recorded deviceIds.
-
-## 5. Common options
-
-| Option        | Default               | Meaning                                              |
-|---------------|-----------------------|------------------------------------------------------|
-| `--url`       | `http://localhost:8080` | Base URL of the app                                |
-| `--count`     | mode-specific         | Number of requests                                   |
-| `--delay`     | mode-specific         | Delay between requests, seconds                      |
-| `--ip`        | `203.0.113.10`        | Fixed attacker IP for `--attack`                     |
-| `--workers`   | `8`                   | Concurrent threads for `--attack`                    |
-| `--username`  | `alice`               | Target account for `--stuffing`                      |
-| `--password`  | `Spring2026!`         | Guessed password for `--stuffing`                    |
-| `--wait`      | `7`                   | Seconds to wait before the hotlist query             |
-| `--top`       | `10`                  | Hotlist entries to fetch                             |
-
-Each mode runs independently; exactly one of `--normal`, `--attack`,
-`--stuffing` must be given. Run `python scripts/load_test.py --help` for the
-full list.
-
-## Troubleshooting
-
-- **Connection refused / "is CacheGuard running?"** - the app is not up yet;
-  check `docker compose ps` and the `app` container logs.
-- **`--attack` shows no 429s** - the window is 200 requests per 60 s; raise
-  `--count` above 200.
-- **Hotlist empty after `--stuffing`** - the worker needs a tick to run;
-  increase `--wait` (it polls every 5 s) or `--count`, and make sure Redis is
-  reachable (`docker compose ps`, app logs).
-- **Results look "sticky" between runs** - Redis keeps state (risk scores,
-  rate-limit windows, device counts). Reset with
-  `docker compose exec redis redis-cli FLUSHALL`.
+`docker compose down` keeps the named Redis data volume. To delete only this Compose project’s local demo data, use `docker compose down --volumes`. That permanently removes its Redis volume. Never run `FLUSHALL` against a Redis instance that could be shared or used for production.

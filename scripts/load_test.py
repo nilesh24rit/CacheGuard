@@ -6,30 +6,37 @@ rate limiter and the anomaly-detection pipeline can be demonstrated
 end to end.
 
 Modes:
-    --normal    a few requests/sec from a handful of IPs to /api/health
-    --attack    hundreds of requests/sec from one fixed IP to trigger 429s
+    --normal    a few requests/sec to /api/health
+    --attack    hundreds of requests/sec from one connection address to trigger 429s
     --stuffing  one username hit from many fake deviceIds via /api/login
 
-Requirements:
-    pip install requests
+Install the dependency with:
+    py -3 -m pip install -r scripts/requirements.txt
 """
 
 from __future__ import annotations
 
 import argparse
+import ipaddress
+import re
 import sys
 import time
-import uuid
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
 
-import requests
+try:
+    import requests
+except ImportError as exc:
+    raise SystemExit(
+        "Missing dependency 'requests'. Install it with: "
+        "py -3 -m pip install -r scripts/requirements.txt"
+    ) from exc
 
 HEALTH_PATH = "/api/health"
 LOGIN_PATH = "/api/login"
 HOTLIST_PATH = "/api/hotlist"
 
-# A handful of "client" IPs for normal traffic.
-# TEST-NET-2 ranges (RFC 5737) are reserved for documentation/examples.
+# TEST-NET-2 addresses used only when forwarded-IP simulation is enabled.
 NORMAL_IPS = [
     "198.51.100.1",
     "198.51.100.2",
@@ -38,8 +45,7 @@ NORMAL_IPS = [
     "198.51.100.5",
 ]
 
-# A single fixed "attacker" IP for the rate-limit attack.
-# TEST-NET-3 range (RFC 5737), reserved for documentation/examples.
+# TEST-NET-3 address used only when forwarded-IP simulation is enabled.
 ATTACK_IP = "203.0.113.10"
 
 # Default stuffing target: one account, one (wrong) guessed password.
@@ -63,33 +69,33 @@ def summarize(status_counts: dict[int, int]) -> str:
 
 
 def send_get(
-    session: requests.Session, url: str, ip: str, timeout: float = 5.0
+    session: requests.Session, url: str, forwarded_ip: str | None, timeout: float = 5.0
 ) -> int | None:
-    """Send a GET with a spoofed X-Forwarded-For header, return the status code."""
+    """Send a GET and return its status, optionally using a trusted proxy header."""
     try:
-        resp = session.get(
-            url, headers={"X-Forwarded-For": ip}, timeout=timeout
-        )
+        headers = {"X-Forwarded-For": forwarded_ip} if forwarded_ip else {}
+        resp = session.get(url, headers=headers, timeout=timeout)
     except requests.exceptions.RequestException as exc:
         print(f"[error] request to {url} failed: {exc}")
         return None
     return resp.status_code
 
 
-def run_normal(base_url: str, count: int, delay: float) -> int:
+def run_normal(base_url: str, count: int, delay: float,
+               spoof_source_ips: bool, timeout: float) -> int:
     """A few requests/sec from a handful of IPs to /api/health.
 
     Nothing here should be rate-limited: the traffic stays well below
     the gateway limit, so every response should be 200.
     """
     print(f"[normal] sending {count} requests to {HEALTH_PATH}")
-    print(f"[normal] rotating {len(NORMAL_IPS)} source IPs, delay={delay}s")
+    print(f"[normal] delay={delay}s; forwarded-IP simulation={spoof_source_ips}")
 
     status_counts: dict[int, int] = {}
     with requests.Session() as session:
         for i in range(count):
-            ip = NORMAL_IPS[i % len(NORMAL_IPS)]
-            status = send_get(session, base_url + HEALTH_PATH, ip)
+            forwarded_ip = NORMAL_IPS[i % len(NORMAL_IPS)] if spoof_source_ips else None
+            status = send_get(session, base_url + HEALTH_PATH, forwarded_ip, timeout)
             if status is None:
                 print("[normal] aborting: is CacheGuard running? "
                       "Start it with: docker compose up --build")
@@ -106,7 +112,7 @@ def run_normal(base_url: str, count: int, delay: float) -> int:
 
 
 def run_attack(base_url: str, count: int, delay: float, ip: str,
-               workers: int) -> int:
+               workers: int, spoof_source_ips: bool, timeout: float) -> int:
     """Hammer /api/health from one fixed IP until the rate limiter kicks in.
 
     The gateway allows 200 requests per 60s window per IP+endpoint, so a
@@ -115,7 +121,8 @@ def run_attack(base_url: str, count: int, delay: float, ip: str,
     threads so the attack genuinely reaches hundreds of req/s.
     Prints the 200 vs 429 summary.
     """
-    print(f"[attack] sending {count} requests to {HEALTH_PATH} from fixed IP {ip}")
+    source = ip if spoof_source_ips else "the connection's remote address"
+    print(f"[attack] sending {count} requests to {HEALTH_PATH} from {source}")
     print(f"[attack] {workers} workers, delay={delay}s per request")
 
     # Round-robin partition of request indices; each worker keeps its own
@@ -128,7 +135,8 @@ def run_attack(base_url: str, count: int, delay: float, ip: str,
         statuses: list[int | None] = []
         with requests.Session() as session:
             for _ in indices:
-                status = send_get(session, base_url + HEALTH_PATH, ip)
+                status = send_get(session, base_url + HEALTH_PATH,
+                                  ip if spoof_source_ips else None, timeout)
                 statuses.append(status)
                 if status is None:  # connection error -> stop this worker
                     break
@@ -173,17 +181,17 @@ def run_attack(base_url: str, count: int, delay: float, ip: str,
 
 
 def run_stuffing(base_url: str, count: int, delay: float,
-                 username: str, password: str) -> int:
+                 username: str, password: str,
+                 spoof_source_ips: bool, timeout: float) -> int:
     """Simulate credential stuffing against POST /api/login.
 
-    One username and one guessed password are sprayed from many unique
-    fake deviceIds. Source IPs rotate through the TEST-NET-1 range so the
-    per-IP rate limiter never fires - detection has to come from the
-    per-user device anomaly (HyperLogLog) maintained by the app.
+    One username and one guessed password are sent with unique, repeatable
+    device IDs. The JSON IP is client-claimed demo event data. Network rate
+    limiting uses the socket address unless forwarded-IP simulation is enabled.
     """
     print(f"[stuffing] sending {count} login attempts for user '{username}'")
-    print(f"[stuffing] one password, {count} unique fake deviceIds, "
-          f"rotating fake IPs, delay={delay}s")
+    print(f"[stuffing] one password, {count} deterministic deviceIds, "
+          f"delay={delay}s; forwarded-IP simulation={spoof_source_ips}")
 
     outcomes = {"invalid": 0, "captcha": 0, "locked": 0, "success": 0,
                 "rate-limited": 0, "other": 0}
@@ -196,14 +204,15 @@ def run_stuffing(base_url: str, count: int, delay: float,
                 "username": username,
                 "password": password,
                 "ip": ip,
-                "deviceId": f"device-{uuid.uuid4().hex[:16]}",
+                "deviceId": f"cacheguard-demo-{i + 1:05d}",
             }
+            headers = {"X-Forwarded-For": ip} if spoof_source_ips else {}
             try:
                 resp = session.post(
                     base_url + LOGIN_PATH,
                     json=payload,
-                    headers={"X-Forwarded-For": ip},
-                    timeout=5,
+                    headers=headers,
+                    timeout=timeout,
                 )
             except requests.exceptions.RequestException as exc:
                 print(f"[stuffing] request failed: {exc}")
@@ -244,7 +253,8 @@ def run_stuffing(base_url: str, count: int, delay: float,
     return 0
 
 
-def check_hotlist(base_url: str, username: str, top: int, wait: float) -> int:
+def check_hotlist(base_url: str, username: str, top: int, wait: float,
+                  timeout: float) -> int:
     """Query GET /api/hotlist and print the top flagged usernames.
 
     Proves detection worked end to end: after the stuffing run the
@@ -253,43 +263,36 @@ def check_hotlist(base_url: str, username: str, top: int, wait: float) -> int:
     """
     print(f"[stuffing] waiting {wait:g}s for the anomaly worker "
           "(it polls every 5s)...")
-    time.sleep(wait)
-
-    try:
-        resp = requests.get(base_url + HOTLIST_PATH,
-                            params={"top": top}, timeout=5)
-    except requests.exceptions.RequestException as exc:
-        print(f"[stuffing] hotlist request failed: {exc}")
-        return 1
-    if resp.status_code != 200:
-        print(f"[stuffing] GET {HOTLIST_PATH} returned {resp.status_code}")
-        return 1
-    try:
-        data = resp.json()
-    except ValueError:
-        print(f"[stuffing] GET {HOTLIST_PATH} did not return JSON")
-        return 1
-
-    entries = data.get("entries", [])
-    print(f"[stuffing] GET {HOTLIST_PATH}?top={top} -> {len(entries)} "
-          "entries (top flagged usernames)")
-    if not entries:
-        print("[stuffing] hotlist is empty - detection flagged nobody; "
-              "try a larger --count")
-        return 1
-    for i, entry in enumerate(entries, 1):
-        marker = ("  <-- stuffed account"
-                  if entry.get("username") == username else "")
-        print(f"  #{i} {str(entry.get('username', '?')):<20} "
-              f"score={entry.get('score')}{marker}")
-
-    if any(entry.get("username") == username for entry in entries):
-        print(f"[stuffing] OK: '{username}' is on the hotlist - "
-              "anomaly detection flagged the stuffing attempt")
-        return 0
-    print(f"[stuffing] WARNING: '{username}' is not on the hotlist yet - "
-          "try a larger --count or a longer --wait")
-    return 1
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            resp = requests.get(base_url + HOTLIST_PATH,
+                                params={"top": top}, timeout=timeout)
+        except requests.exceptions.RequestException as exc:
+            print(f"[stuffing] hotlist request failed: {exc}")
+            return 1
+        if resp.status_code != 200:
+            print(f"[stuffing] GET {HOTLIST_PATH} returned {resp.status_code}")
+            return 1
+        try:
+            data = resp.json()
+        except ValueError:
+            print(f"[stuffing] GET {HOTLIST_PATH} did not return JSON")
+            return 1
+        entries = data.get("entries") if isinstance(data, dict) else None
+        if not isinstance(entries, list):
+            print(f"[stuffing] GET {HOTLIST_PATH} returned an unexpected response shape")
+            return 1
+        if any(isinstance(entry, dict) and entry.get("username") == username for entry in entries):
+            print(f"[stuffing] target '{username}' appears in the live hotlist:")
+            for i, entry in enumerate(entries, 1):
+                print(f"  #{i} {str(entry.get('username', '?')):<20} score={entry.get('score')}")
+            return 0
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            print(f"[stuffing] target '{username}' did not appear in the hotlist within {wait:g}s")
+            return 1
+        time.sleep(min(1, remaining))
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -317,7 +320,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--ip",
         default=ATTACK_IP,
-        help="fixed source IP used by --attack (rate-limit key; wait 60s or change it to reset the window)",
+        help="test address used with --attack --spoof-source-ips; ignored otherwise",
     )
     parser.add_argument(
         "--workers",
@@ -339,13 +342,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--wait",
         type=float,
         default=7.0,
-        help="seconds to wait after --stuffing before querying /api/hotlist (worker ticks every 5s)",
+        help="maximum seconds to poll /api/hotlist after --stuffing (worker ticks every 5s)",
     )
     parser.add_argument(
         "--top",
         type=int,
         default=10,
         help="number of hotlist entries to fetch after --stuffing",
+    )
+    parser.add_argument(
+        "--timeout", type=float, default=5.0,
+        help="HTTP request timeout, in seconds",
+    )
+    parser.add_argument(
+        "--spoof-source-ips", action="store_true",
+        help="send X-Forwarded-For test addresses; only works when the app trusts this immediate proxy",
     )
 
     parser.add_argument(
@@ -387,36 +398,62 @@ def main(argv: list[str] | None = None) -> int:
         count = args.count
     if args.delay is not None:
         delay = args.delay
-    if count < 1:
-        print("[error] --count must be >= 1")
+    if count < 1 or count > 100_000:
+        print("[error] --count must be between 1 and 100000")
         return 2
-    if delay < 0:
-        print("[error] --delay must be >= 0")
+    if delay < 0 or delay > 60:
+        print("[error] --delay must be between 0 and 60 seconds")
         return 2
-
+    parts = urlsplit(args.url)
+    try:
+        valid_port = parts.port is None or 1 <= parts.port <= 65535
+    except ValueError:
+        valid_port = False
+    if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.password or parts.query or parts.fragment or not valid_port:
+        print("[error] --url must be an HTTP(S) base URL without credentials, query, or fragment")
+        return 2
+    if parts.path not in {"", "/"}:
+        print("[error] --url must not include a path")
+        return 2
+    if args.timeout < 0.1 or args.timeout > 60:
+        print("[error] --timeout must be between 0.1 and 60 seconds")
+        return 2
+    if args.wait < 0 or args.wait > 300:
+        print("[error] --wait must be between 0 and 300 seconds")
+        return 2
+    if args.top < 1 or args.top > 100:
+        print("[error] --top must be between 1 and 100")
+        return 2
+    if args.workers < 1 or args.workers > 64:
+        print("[error] --workers must be between 1 and 64")
+        return 2
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", args.username):
+        print("[error] --username must contain 1-64 letters, digits, dots, underscores, or hyphens")
+        return 2
+    if not args.password or len(args.password) > 256:
+        print("[error] --password must contain 1-256 characters")
+        return 2
+    try:
+        args.ip = str(ipaddress.ip_address(args.ip))
+    except ValueError:
+        print("[error] --ip must be a valid IPv4 or IPv6 address")
+        return 2
     base_url = args.url.rstrip("/")
 
     if mode == "normal":
-        return run_normal(base_url, count, delay)
+        return run_normal(base_url, count, delay, args.spoof_source_ips, args.timeout)
 
     if mode == "attack":
-        if args.workers < 1:
-            print("[error] --workers must be >= 1")
-            return 2
-        return run_attack(base_url, count, delay, args.ip, args.workers)
+        return run_attack(base_url, count, delay, args.ip, args.workers,
+                          args.spoof_source_ips, args.timeout)
 
-    rc = run_stuffing(base_url, count, delay, args.username, args.password)
+    rc = run_stuffing(base_url, count, delay, args.username, args.password,
+                      args.spoof_source_ips, args.timeout)
     if rc != 0:
         return rc
 
     # Prove detection: fetch the hotlist ourselves and flag our target.
-    if args.wait < 0:
-        print("[error] --wait must be >= 0")
-        return 2
-    if args.top < 1:
-        print("[error] --top must be >= 1")
-        return 2
-    return check_hotlist(base_url, args.username, args.top, args.wait)
+    return check_hotlist(base_url, args.username, args.top, args.wait, args.timeout)
 
 
 if __name__ == "__main__":
