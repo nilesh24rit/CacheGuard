@@ -2,7 +2,6 @@ import {
   Activity,
   AlertTriangle,
   Bell,
-  BookOpen,
   Check,
   ChevronDown,
   Clock3,
@@ -11,7 +10,6 @@ import {
   Database,
   Download,
   Gauge,
-  KeyRound,
   LockKeyhole,
   Network,
   Pause,
@@ -37,6 +35,7 @@ type Stats = {
   flaggedCount: number;
   hotlistSize: number;
 };
+type RedisTopology = { status: string; pingMs: number; version: string; uptimeSeconds: number; role: string; connectedClients: number; usedMemoryHuman: string; totalConnectionsReceived: number; totalCommandsProcessed: number; databaseKeys: number };
 
 type RiskClassification = "LOW" | "MEDIUM" | "HIGH";
 type HotlistEntry = { username: string; score: number; classification: RiskClassification };
@@ -62,6 +61,7 @@ function useCacheGuardData(paused: boolean) {
   const [stats, setStats] = useState<Stats | null>(null);
   const [hotlist, setHotlist] = useState<HotlistEntry[]>([]);
   const [eventGroups, setEventGroups] = useState<EventGroup[]>([]);
+  const [redisTopology, setRedisTopology] = useState<RedisTopology | null>(null);
   const [state, setState] = useState<ApiState>("loading");
   const [error, setError] = useState("");
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
@@ -77,14 +77,11 @@ function useCacheGuardData(paused: boolean) {
     activeController.current = controller;
     const timeout = window.setTimeout(() => controller.abort(), 5000);
     try {
-      const [health, nextStats, hotlistPayload] = await Promise.all([
-        fetch(`${API_BASE}/api/health`, { signal: controller.signal }),
+      const [nextStats, topology, hotlistPayload] = await Promise.all([
         getJson<Stats>("/api/stats", controller.signal),
+        getJson<RedisTopology>("/api/redis/topology", controller.signal),
         getJson<{ count: number; entries: HotlistEntry[] }>("/api/hotlist?top=10", controller.signal),
       ]);
-      if (!health.ok) throw new Error(`/api/health returned HTTP ${health.status}`);
-      const healthText = await health.text();
-      if (healthText !== "OK") throw new Error("Backend health check did not return OK");
       if (!Number.isFinite(nextStats.totalRequests) || !Number.isFinite(nextStats.blockedCount) ||
           !Number.isFinite(nextStats.rateLimitedCount) || !Number.isFinite(nextStats.riskBlockedCount) ||
           !Number.isFinite(nextStats.flaggedCount) || !Number.isFinite(nextStats.hotlistSize) ||
@@ -102,6 +99,7 @@ function useCacheGuardData(paused: boolean) {
         return { username, events: payload.events };
       }));
       setStats(nextStats);
+      setRedisTopology(topology);
       setHotlist(nextHotlist);
       setEventGroups(nextEvents);
       setState("connected");
@@ -110,6 +108,7 @@ function useCacheGuardData(paused: boolean) {
     } catch (cause) {
       setState("disconnected");
       setStats(null);
+      setRedisTopology(null);
       setHotlist([]);
       setEventGroups([]);
       setError(cause instanceof Error && cause.name === "AbortError"
@@ -136,7 +135,7 @@ function useCacheGuardData(paused: boolean) {
     };
   }, [paused, refresh]);
 
-  return { stats, hotlist, eventGroups, state, error, lastUpdated, refreshing, refresh };
+  return { stats, hotlist, eventGroups, redisTopology, state, error, lastUpdated, refreshing, refresh };
 }
 
 function Metric({ label, value, note, icon: Icon }: { label: string; value: string; note: string; icon: typeof Activity }) {
@@ -206,7 +205,7 @@ export default function Home() {
   const [showSample, setShowSample] = useState(false);
   const [showCommand, setShowCommand] = useState(false);
   const [showEvents, setShowEvents] = useState(false);
-  const { stats, hotlist, eventGroups, state, error, lastUpdated, refreshing, refresh } = useCacheGuardData(paused);
+  const { stats, hotlist, eventGroups, redisTopology, state, error, lastUpdated, refreshing, refresh } = useCacheGuardData(paused);
   const statusText = state === "connected" ? `API connected · updated ${lastUpdated}` : state === "loading" ? "Connecting to API…" : "Backend disconnected";
   const number = (value: number | undefined) => value === undefined ? "Unavailable" : value.toLocaleString();
 
@@ -214,7 +213,7 @@ export default function Home() {
     <aside className="sidebar-shell fixed inset-y-0 left-0 z-20 flex w-[230px] flex-col border-r border-white/[.07] bg-[#090d19]/90 px-4 py-5 backdrop-blur-xl">
       <div className="flex items-center gap-3 px-2"><span className="grid h-9 w-9 place-items-center rounded-xl border border-cyan-200/30 bg-cyan-300/10 text-cyan-200"><Shield size={19} /></span><div className="sidebar-copy"><p className="display-font font-bold text-[#eef8ee]">CacheGuard</p><p className="eyebrow mt-1">Security console</p></div></div>
       <nav aria-label="Dashboard sections" className="mt-10 space-y-1"><a className="nav-button active" href="#overview"><Radar size={16} /><span className="sidebar-copy">Overview</span></a><a className="nav-button" href="#traffic"><Gauge size={16} /><span className="sidebar-copy">Request metrics</span></a><a className="nav-button" href="#hotlist"><ShieldAlert size={16} /><span className="sidebar-copy">Risk hotlist</span></a><a className="nav-button" href="#events"><Activity size={16} /><span className="sidebar-copy">Login events</span></a></nav>
-      <div className="mt-8 px-2"><p className="eyebrow">Unavailable</p></div><div className="mt-2 space-y-1"><button disabled className="nav-button opacity-45" title="No API credential management endpoint"><KeyRound size={16} /><span className="sidebar-copy">API credentials</span></button><button disabled className="nav-button opacity-45" title="No runbook endpoint"><BookOpen size={16} /><span className="sidebar-copy">Runbooks</span></button><button disabled className="nav-button opacity-45" title="Redis topology metrics are not exposed"><Database size={16} /><span className="sidebar-copy">Redis topology</span></button></div>
+      <a className="nav-button mt-8" href="#redis-topology"><Database size={16} /><span className="sidebar-copy">Redis topology</span></a>
       <div className="sidebar-copy mt-auto rounded-xl border border-white/10 bg-white/[.03] p-3"><p className="eyebrow">Protection status</p><p className="mt-2 text-xs text-[#8997b0]">Not exposed by the API</p></div>
     </aside>
     <div className="main-shell relative ml-[230px] min-h-screen">
@@ -224,7 +223,7 @@ export default function Home() {
         {state === "disconnected" && <section role="alert" className="mb-5 flex items-start gap-3 rounded-xl border border-[#ff7e62]/30 bg-[#ff7e62]/[.07] p-4 text-sm"><AlertTriangle size={17} className="mt-0.5 shrink-0 text-[#ff9c87]" /><div className="min-w-0"><p className="font-semibold text-[#ffad9d]">Backend unavailable</p><p className="mt-1 break-words text-xs text-[#b9a59f]">{error}</p><button onClick={() => void refresh()} className="mt-3 underline underline-offset-4">Retry</button></div></section>}
         {state === "loading" && <div role="status" className="glass mb-5 p-5 text-sm text-[#9aa9a5]">Connecting to CacheGuard and loading current Redis-backed data…</div>}
         <section id="traffic" aria-label="Request metrics" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5"><Metric label="Total API requests" value={number(stats?.totalRequests)} note="Since Redis counters were initialized" icon={Network} /><Metric label="Rate-limit blocks" value={number(stats?.rateLimitedCount)} note="HTTP 429 responses" icon={ShieldAlert} /><Metric label="Risk blocks" value={number(stats?.riskBlockedCount)} note="Login attempts blocked by the risk gate" icon={LockKeyhole} /><Metric label="CAPTCHA challenges" value={number(stats?.flaggedCount)} note="Unverified challenge responses" icon={Users} /><Metric label="Risk hotlist users" value={number(stats?.hotlistSize)} note="Current Redis risk hotlist size" icon={LockKeyhole} /></section>
-        <section className="mt-5 grid gap-5 xl:grid-cols-[1.25fr_.75fr]"><article className="glass p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="eyebrow">Traffic shield</p><h2 className="display-font mt-1 text-lg font-bold">Request history</h2></div><span className="status-pill cyan">Unavailable</span></div><p className="mt-5 text-sm leading-6 text-[#8997b0]">The API exposes cumulative counters only. It does not provide time-series data, so a traffic chart and time-range selector are not available.</p></article><article className="glass p-5"><div className="flex items-center gap-2"><Database size={16} className="text-[#61d7ff]" /><div><p className="eyebrow">Redis topology</p><h2 className="display-font mt-1 text-lg font-bold">Not exposed by API</h2></div></div><p className="mt-5 text-sm leading-6 text-[#8997b0]">Stream counts, HyperLogLog counts, latency, and Redis health details are not included in the current API.</p></article></section>
+        <section className="mt-5 grid gap-5 xl:grid-cols-[1.25fr_.75fr]"><article className="glass p-5"><div className="flex flex-wrap items-start justify-between gap-3"><div><p className="eyebrow">Traffic shield</p><h2 className="display-font mt-1 text-lg font-bold">Request history</h2></div><span className="status-pill cyan">Unavailable</span></div><p className="mt-5 text-sm leading-6 text-[#8997b0]">The API exposes cumulative counters only. It does not provide time-series data, so a traffic chart and time-range selector are not available.</p></article><article id="redis-topology" className="glass p-5"><div className="flex items-center gap-2"><Database size={16} className="text-[#61d7ff]" /><div><p className="eyebrow">Redis topology</p><h2 className="display-font mt-1 text-lg font-bold">{redisTopology ? `Connected · ${redisTopology.role}` : "Unavailable"}</h2></div></div>{redisTopology ? <div className="mt-5 grid grid-cols-2 gap-3 text-sm">{[["Redis version",redisTopology.version],["Connected clients",redisTopology.connectedClients],["Memory used",redisTopology.usedMemoryHuman],["Database keys",redisTopology.databaseKeys],["Ping latency",`${redisTopology.pingMs} ms`],["Uptime",`${redisTopology.uptimeSeconds}s`],["Connections received",redisTopology.totalConnectionsReceived],["Commands processed",redisTopology.totalCommandsProcessed]].map(([label,value]) => <div key={label} className="rounded-lg bg-white/[.03] p-3"><p className="eyebrow">{label}</p><p className="mt-2 font-semibold">{value}</p></div>)}</div> : <p className="mt-5 text-sm text-[#8997b0]">Live Redis topology data will appear when the backend is connected.</p>}</article></section>
         <section id="hotlist" className="glass mt-5 overflow-hidden"><div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[.08] px-5 py-4"><div><p className="eyebrow">Risk hotlist · live API</p><h2 className="display-font mt-1 text-lg font-bold">Accounts by risk score</h2></div><button disabled={!stats || hotlist.length === 0} onClick={() => exportHotlist(hotlist)} className="glass-soft flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold disabled:opacity-40"><Download size={14} />Export CSV</button></div><div className="overflow-x-auto"><table className="w-full min-w-[440px] text-left text-sm"><thead className="text-xs text-[#8997b0]"><tr><th className="px-5 py-3">Username</th><th className="px-5 py-3">Risk score</th><th className="px-5 py-3">Risk level</th><th className="px-5 py-3">Details</th></tr></thead><tbody>{hotlist.map((entry) => <tr key={entry.username} className="border-t border-white/[.06]"><td className="px-5 py-3.5 font-medium">{entry.username}</td><td className="px-5 py-3.5 font-mono">{entry.score}</td><td className="px-5 py-3.5 text-xs text-[#8997b0]">{entry.classification}</td><td className="px-5 py-3.5"><a className="text-xs text-[#a8eaff] underline underline-offset-4" href={`${API_BASE}/api/risk/${encodeURIComponent(entry.username)}`} target="_blank" rel="noreferrer">Open risk response</a></td></tr>)}{state === "connected" && hotlist.length === 0 && <tr><td colSpan={4} className="px-5 py-8 text-center text-sm text-[#8997b0]">No users are currently on the risk hotlist.</td></tr>}{state !== "connected" && <tr><td colSpan={4} className="px-5 py-8 text-center text-sm text-[#8997b0]">Live risk data is unavailable.</td></tr>}</tbody></table></div></section>
         <section id="events" className="glass mt-5 overflow-hidden"><div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[.08] px-5 py-4"><div><p className="eyebrow">Redis Streams · live API</p><h2 className="display-font mt-1 text-lg font-bold">Recent login events</h2><p className="mt-1 text-xs text-[#8997b0]">Events are available for users in the current hotlist.</p></div><button onClick={() => setShowEvents((value) => !value)} className="glass-soft rounded-lg px-3 py-2 text-xs font-semibold">{showEvents ? "Show fewer" : "View events"}</button></div>{showEvents && <div className="divide-y divide-white/[.06]">{eventGroups.flatMap((group) => group.events.map((event, index) => <div key={`${group.username}-${event.timestamp}-${index}`} className="grid gap-1 px-5 py-3 text-xs sm:grid-cols-[1fr_1.4fr_1fr_1fr]"><span className="font-medium">{group.username}</span><time className="text-[#8997b0]">{event.timestamp}</time><span className="text-[#8997b0]">Claimed IP: {event.ip}</span><span className="text-[#8997b0]">Result: {event.result}</span></div>))}{state === "connected" && eventGroups.every((group) => group.events.length === 0) && <p className="px-5 py-6 text-center text-sm text-[#8997b0]">No login events are available for current hotlist accounts.</p>}{state !== "connected" && <p className="px-5 py-6 text-center text-sm text-[#8997b0]">Live login event data is unavailable.</p>}</div>}</section>
         <section className="mt-5 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-white/[.08] bg-white/[.025] px-5 py-4"><div><p className="text-sm font-semibold text-[#dce8dd]">Sample harness</p><p className="mt-1 text-xs text-[#8997b0]">Copy a PowerShell command to run one of the included local scenarios.</p></div><button onClick={() => setShowSample(true)} className="glass-soft flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-bold"><TerminalSquare size={14} />Show commands</button></section>
