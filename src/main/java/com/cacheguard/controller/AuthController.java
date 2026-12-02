@@ -9,6 +9,7 @@ import com.cacheguard.service.RiskService;
 import com.cacheguard.service.StatsService;
 import jakarta.validation.Valid;
 import java.time.Instant;
+import java.time.Clock;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -79,7 +80,7 @@ public class AuthController {
                     false,
                     request.username(),
                     "CAPTCHA verification required",
-                    Instant.now(),
+                    Instant.now(Clock.systemUTC()),
                     true
             );
             return ResponseEntity.ok(result);
@@ -92,7 +93,7 @@ public class AuthController {
                 success,
                 request.username(),
                 success ? "Authentication successful" : "Invalid credentials",
-                Instant.now(),
+                Instant.now(Clock.systemUTC()),
                 false
         );
 

@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -110,7 +111,7 @@ public class LoginEventService {
                 "ip", request.ip() != null ? request.ip() : "unknown",
                 "deviceId", deviceId,
                 "result", String.valueOf(success),
-                "timestamp", Instant.now().toString(),
+                "timestamp", Instant.now(Clock.systemUTC()).toString(),
                 "knownCredential", String.valueOf(knownCredential),
                 "deviceCount", String.valueOf(deviceCount == null ? 0 : deviceCount)
         );
