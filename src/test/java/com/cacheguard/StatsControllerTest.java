@@ -6,6 +6,7 @@ import static org.mockito.Mockito.when;
 
 import com.cacheguard.controller.StatsController;
 import com.cacheguard.service.RiskService;
+import com.cacheguard.service.RedisTopologyService;
 import com.cacheguard.service.StatsService;
 import org.junit.jupiter.api.Test;
 
@@ -22,7 +23,7 @@ class StatsControllerTest {
         when(stats.getFlaggedLogins()).thenReturn(4L);
         when(risk.getHotlistSize()).thenReturn(2L);
 
-        var response = new StatsController(stats, risk).getStats();
+        var response = new StatsController(stats, risk, mock(RedisTopologyService.class)).getStats();
 
         assertThat(response.getBody())
                 .containsEntry("totalRequests", 80L)

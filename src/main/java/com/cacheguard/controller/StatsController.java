@@ -1,6 +1,7 @@
 package com.cacheguard.controller;
 
 import com.cacheguard.service.RiskService;
+import com.cacheguard.service.RedisTopologyService;
 import com.cacheguard.service.StatsService;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -21,10 +22,12 @@ public class StatsController {
 
     private final StatsService statsService;
     private final RiskService riskService;
+    private final RedisTopologyService redisTopologyService;
 
-    public StatsController(StatsService statsService, RiskService riskService) {
+    public StatsController(StatsService statsService, RiskService riskService, RedisTopologyService redisTopologyService) {
         this.statsService = statsService;
         this.riskService = riskService;
+        this.redisTopologyService = redisTopologyService;
     }
 
     /**
@@ -42,5 +45,10 @@ public class StatsController {
         body.put("flaggedCount", statsService.getFlaggedLogins());
         body.put("hotlistSize", riskService.getHotlistSize());
         return ResponseEntity.ok(body);
+    }
+
+    @GetMapping("/redis/topology")
+    public ResponseEntity<Map<String, Object>> getRedisTopology() {
+        return ResponseEntity.ok(redisTopologyService.snapshot());
     }
 }
